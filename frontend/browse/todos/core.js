@@ -116,6 +116,26 @@
     return b;
   }
 
+  // Recurring TODOs: `rule` is a brainy_recurrences row (every_n, unit, anchor).
+  function repeatsLabel(rule) {
+    if (!rule) return 'repeats';
+    var n = Number(rule.every_n);
+    return n === 1 ? 'every ' + rule.unit : 'every ' + n + ' ' + rule.unit + 's';
+  }
+
+  function repeatsTitle(rule) {
+    return 'Repeats ' + repeatsLabel(rule) +
+      (rule ? (rule.anchor === 'completion' ? ' (from completion)' : ' (fixed schedule)') : '') +
+      '. Finish it with "todo complete" or "todo skip"; it can\'t be deleted while the rule is active.';
+  }
+
+  // A database error as one line, with its hint (e.g. how to finish a
+  // recurring TODO instead of deleting it).
+  function errorText(err) {
+    var message = (err && err.message) || String(err);
+    return err && err.hint ? message.replace(/\.$/, '') + '. ' + err.hint : message;
+  }
+
   var HASH_KEYS = ['priority', 'category', 'q', 'todo', 'archived'];
 
   function parseHash(hash) {
@@ -160,6 +180,9 @@
     filterTodos: filterTodos,
     categories: categories,
     dueBuckets: dueBuckets,
+    repeatsLabel: repeatsLabel,
+    repeatsTitle: repeatsTitle,
+    errorText: errorText,
     parseHash: parseHash,
     hashFor: hashFor,
   };

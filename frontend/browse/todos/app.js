@@ -11,7 +11,8 @@
 (function () {
   var C = BoardCore;
   var D = TodoDetail;
-  var COLUMNS = 'id, name, status, priority, summary, category, due, scheduled_date, created_at';
+  var COLUMNS = 'id, name, status, priority, summary, category, due, scheduled_date, created_at, recurrence_id';
+  var RULE_COLUMNS = 'id, name, every_n, unit, anchor';
   var TODO_LIMIT = 500; // live TODOs drain into the archive, so this stays small
   var ARCHIVE_LIMIT = 5000; // the archive grows without bound
   var STASH_KEY = 'board.hash'; // survives the OAuth round trip, which drops the hash
@@ -19,6 +20,7 @@
 
   var db = null;
   var todos = [];
+  var rules = {}; // brainy_recurrences by id, for the "repeats" labels
   var filters = C.parseHash(location.hash);
   var archiveRows = null; // loaded on first visit to the Archived view
   var shownTodo = null; // name in the details drawer
@@ -68,10 +70,25 @@
   }
 
   // ── Data ───────────────────────────────────────────────────────────────
+  // The recurrence rules, for labels only: if they can't be read, the board
+  // still works and recurring cards say just "repeats".
+  function loadRules() {
+    return Promise.resolve()
+      .then(function () { return db.from('brainy_recurrences').select(RULE_COLUMNS).limit(TODO_LIMIT); })
+      .then(function (res) {
+        if (res.error) throw new Error(res.error.message);
+        rules = {};
+        (res.data || []).forEach(function (r) { rules[r.id] = r; });
+      })
+      .catch(function () { rules = {}; });
+  }
+
   function load() {
     $('message').textContent = todos.length ? '' : 'Loading TODOs from Brainy…';
-    return db.from('brainy_todos').select(COLUMNS).order('created_at', { ascending: false }).limit(TODO_LIMIT)
-      .then(function (res) {
+    var todosQuery = db.from('brainy_todos').select(COLUMNS).order('created_at', { ascending: false }).limit(TODO_LIMIT);
+    return Promise.all([todosQuery, loadRules()])
+      .then(function (results) {
+        var res = results[0];
         if (res.error) throw new Error(res.error.message);
         todos = res.data || [];
         var warn = $('limit-warning');
@@ -91,14 +108,14 @@
     if (!updates) { render(); return Promise.resolve(); }
     return db.from('brainy_todos').update(updates).eq('id', todo.id).select(COLUMNS)
       .then(function (res) {
-        if (res.error) throw new Error(res.error.message);
+        if (res.error) throw res.error;
         if (!res.data || !res.data.length) throw new Error('it is no longer on the board (archived or deleted?)');
         todos = todos.map(function (t) { return t.id === todo.id ? res.data[0] : t; });
         render();
         toast(todo.name + ': ' + label);
       })
       .catch(function (e) {
-        toast('Not saved: ' + e.message, true);
+        toast('Not saved: ' + C.errorText(e), true);
         return load();
       });
   }
@@ -161,6 +178,12 @@
   });
 
   // ── Rendering ─────────────────────────────────────────────────────────
+  function repeatsBadge(t) {
+    if (!t.recurrence_id) return null;
+    var rule = rules[t.recurrence_id] || null;
+    return h('span', { class: 'badge repeats', title: C.repeatsTitle(rule) }, '↻ ' + C.repeatsLabel(rule));
+  }
+
   function renderCard(t, today) {
     var overdue = C.isOverdue(t, today);
     return h('article', {
@@ -181,6 +204,7 @@
         }, t.name)),
       t.summary ? h('div', { class: 'summary' }, t.summary) : null,
       h('div', { class: 'meta' },
+        repeatsBadge(t),
         t.category ? h('span', { class: 'category' }, t.category) : null,
         t.due ? h('span', { class: 'due' + (overdue ? ' overdue' : '') }, (overdue ? 'Overdue ' : 'Due ') + t.due) : null,
         t.scheduled_date ? h('span', { class: 'scheduled' }, 'Scheduled ' + t.scheduled_date) : null),
@@ -409,6 +433,7 @@
     body.appendChild(h('div', { class: 'meta detail-meta' },
       h('span', { class: 'badge status' }, t.archived ? 'Archived' + (t.completion_date ? ' ' + t.completion_date : '') : STATUS_LABEL[t.status] || t.status),
       t.priority ? h('span', { class: 'badge prio prio-' + t.priority }, t.priority) : null,
+      repeatsBadge(t),
       t.category ? h('span', { class: 'category' }, t.category) : null,
       t.due ? h('span', { class: 'due' }, 'Due ' + t.due) : null,
       t.scheduled_date ? h('span', { class: 'scheduled' }, 'Scheduled ' + t.scheduled_date) : null));

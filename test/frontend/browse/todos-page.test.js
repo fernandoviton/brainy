@@ -296,6 +296,30 @@ describe('details drawer and archive (mock mode)', () => {
   });
 });
 
+describe('recurring TODOs', () => {
+  test('a recurring card has a "repeats" label from its rule; one-offs have none', async () => {
+    loadPage();
+    await flush();
+    const fixture = require('../../../frontend/browse/todos/fixture');
+    const rule = fixture.tables().brainy_recurrences[0];
+    const recurring = window.__board.todos().find((t) => t.recurrence_id === rule.id);
+    const badge = card(recurring.name).querySelector('.badge.repeats');
+    expect(badge.textContent).toBe('↻ ' + B.repeatsLabel(rule));
+    expect(badge.getAttribute('title')).toBe(B.repeatsTitle(rule));
+    const oneOff = window.__board.todos().find((t) => !t.recurrence_id);
+    expect(card(oneOff.name).querySelector('.badge.repeats')).toBeNull();
+  });
+
+  test('the details drawer shows the label too', async () => {
+    const fixture = require('../../../frontend/browse/todos/fixture');
+    const rule = fixture.tables().brainy_recurrences[0];
+    loadPage('#todo=' + rule.name);
+    await flush();
+    await flush();
+    expect($('#detail-body .badge.repeats').textContent).toBe('↻ ' + B.repeatsLabel(rule));
+  });
+});
+
 describe('signed-in mode (Supabase config present)', () => {
   const CONFIG = { SUPABASE_URL: 'https://x.supabase.co', SUPABASE_PUBLISHABLE_KEY: 'k' };
   let auth;
@@ -335,7 +359,7 @@ describe('signed-in mode (Supabase config present)', () => {
     expect(window.location.hash).toBe('#priority=P1');
     expect(window.sessionStorage.getItem('board.hash')).toBeNull();
     expect(client.calls[0].op).toBe('select');
-    expect(client.calls[0].columns).toBe('id, name, status, priority, summary, category, due, scheduled_date, created_at');
+    expect(client.calls[0].columns).toBe('id, name, status, priority, summary, category, due, scheduled_date, created_at, recurrence_id');
     expect($$('.todo-card').length).toBeGreaterThan(0);
   });
 
@@ -351,6 +375,27 @@ describe('signed-in mode (Supabase config present)', () => {
     expect(upd.values).toEqual({ status: 'active', scheduled_date: null });
     expect(upd.filters).toEqual([['eq', 'id', id]]);
     expect(rowOf(client, name).status).toBe('active');
+  });
+
+  test('a database refusal shows its hint in the error toast', async () => {
+    loadPage('', CONFIG);
+    session({ user: { id: 'u' } });
+    await flush();
+    const name = namesIn('inbox')[0];
+    client.failNext = { message: 'TODO "x" repeats (rule "x"), so it cannot be deleted', hint: 'Finish it with "todo complete x".' };
+    change(card(name).querySelector('.prio-select'), 'P0');
+    await flush();
+    expect($('#toast').className).toBe('error');
+    expect($('#toast').textContent).toBe('Not saved: TODO "x" repeats (rule "x"), so it cannot be deleted. Finish it with "todo complete x".');
+  });
+
+  test('the board still loads when the rules cannot be read', async () => {
+    // This client serves brainy_todos only, so reading brainy_recurrences fails.
+    loadPage('', CONFIG);
+    session({ user: { id: 'u' } });
+    await flush();
+    expect($$('.todo-card').length).toBeGreaterThan(0);
+    expect($('#message').textContent).toBe('');
   });
 
   test('a failed save shows an error toast and re-fetches so the board matches the DB', async () => {

@@ -26,10 +26,14 @@
         id: 'demo-' + (i + 1),
         name: r[0], status: r[1], priority: r[2], category: r[3], summary: r[4],
         due: r[5], scheduled_date: r[6] || null, notes: NOTES[r[0]] || null,
+        recurrence_id: RECURRING[r[0]] || null,
         created_at: '2030-01-01T10:00:' + (i < 10 ? '0' : '') + i + '.000Z',
       };
     });
   }
+
+  // TODOs that repeat, by name -> their rule's id (see tables()).
+  var RECURRING = { 'demo-reorder-filters': 'demo-rule-1' };
 
   var NOTES = {
     'demo-fix-faucet': '## Plan\n\n- Buy a demo washer\n- See also `demo-paint-fence`',
@@ -50,6 +54,9 @@
           collateral_snapshot: ['receipt.pdf'] },
       ],
       brainy_knowledge: [],
+      brainy_recurrences: [
+        { id: 'demo-rule-1', name: 'demo-reorder-filters', every_n: 6, unit: 'month', anchor: 'fixed' },
+      ],
     };
   }
 

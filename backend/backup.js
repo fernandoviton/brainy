@@ -55,6 +55,7 @@ function todoToMarkdown(todo) {
   const fields = [
     'name', 'status', 'priority', 'category',
     'created_date', 'due', 'scheduled_date', 'blocked_by',
+    'area', 'knowledge_path', 'recurrence_id',
   ];
   const lines = ['---'];
   for (const f of fields) {
@@ -170,6 +171,12 @@ async function exportBackup({
     writeFile(targetPath, ['jobs', `${j.name}.json`], JSON.stringify(def, null, 2));
   }
 
+  // --- Recurring TODO rules (the open TODOs are under todos/, their
+  // completions under archive/) ---
+  for (const r of data.recurrences || []) {
+    writeFile(targetPath, ['recurrences', `${r.name}.json`], JSON.stringify(r, null, 2));
+  }
+
   // --- Binary files: download only what's missing (immutable by storage_path) ---
   const binaryRows = [
     ...(data.collateral || []).filter((c) => c.storage_path),
@@ -197,6 +204,7 @@ async function exportBackup({
     collateral: (data.collateral || []).length,
     knowledgeAttachments: (data.knowledgeAttachments || []).length,
     archiveEntries: (data.archiveEntries || []).length,
+    recurrences: (data.recurrences || []).length,
     files: seen.size,
     filesDownloaded,
   };

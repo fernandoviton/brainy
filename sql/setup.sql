@@ -191,6 +191,678 @@ create policy "Users manage own brainy_archive_summaries" on brainy_archive_summ
   with check (auth.uid() = user_id);
 
 ----------------------------------------------------------------------
+-- Recurring TODOs: brainy_recurrences (the rules)
+--
+-- Every active rule has exactly one open TODO (brainy_todos.recurrence_id),
+-- and every rule below is enforced here, so the CLI, the board, agents and
+-- the Supabase dashboard all behave the same:
+--   * creating a rule creates its first TODO (or adopts an existing one);
+--   * the open TODO can't be deleted or detached while its rule is active,
+--     except by brainy_complete_todo, which archives it and creates the next;
+--   * stopping a rule detaches its open TODO (it becomes a one-off), and a
+--     stopped rule stays stopped; rules are never deleted;
+--   * template edits are copied onto the open TODO straight away.
+-- All functions are security invoker, so RLS applies to everything they do.
+----------------------------------------------------------------------
+create table if not exists brainy_recurrences (
+  id uuid default gen_random_uuid() primary key,
+  user_id uuid references auth.users(id) not null,
+  name text not null,
+  summary text,
+  priority text not null default 'P2'
+    check (priority in ('P0', 'P1', 'P2', 'P3')),
+  category text not null default 'uncategorized',
+  area text,
+  knowledge_path text,
+  notes_template text,
+  every_n integer not null check (every_n > 0),
+  unit text not null check (unit in ('day', 'week', 'month', 'year')),
+  anchor text not null check (anchor in ('completion', 'fixed')),
+  lead_days integer not null default 7 check (lead_days >= 0),
+  first_due date not null,
+  until date,
+  status text not null default 'active' check (status in ('active', 'stopped')),
+  stopped_at timestamptz,
+  created_at timestamptz default now(),
+  updated_at timestamptz default now(),
+
+  constraint unique_brainy_recurrence_name unique (user_id, name),
+  constraint brainy_recurrence_until_after_first_due check (until is null or until >= first_due),
+  constraint brainy_recurrence_stopped_at check ((status = 'stopped') = (stopped_at is not null))
+);
+
+drop trigger if exists brainy_recurrences_updated_at on brainy_recurrences;
+create trigger brainy_recurrences_updated_at
+  before update on brainy_recurrences
+  for each row execute function brainy_update_updated_at();
+
+alter table brainy_recurrences enable row level security;
+
+drop policy if exists "Users manage own brainy_recurrences" on brainy_recurrences;
+create policy "Users manage own brainy_recurrences" on brainy_recurrences
+  for all using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);
+
+-- Occurrence fields on TODOs, and rule history on the archive.
+alter table brainy_todos add column if not exists area text;
+alter table brainy_todos add column if not exists knowledge_path text;
+alter table brainy_todos add column if not exists recurrence_id uuid references brainy_recurrences(id);
+alter table brainy_archive_entries add column if not exists recurrence_id uuid references brainy_recurrences(id);
+alter table brainy_archive_entries add column if not exists outcome text not null default 'done'
+  check (outcome in ('done', 'skipped'));
+
+-- Only open TODOs live in brainy_todos, so this is "one open TODO per rule".
+create unique index if not exists idx_brainy_todos_one_open_per_rule
+  on brainy_todos (recurrence_id) where recurrence_id is not null;
+create index if not exists idx_brainy_archive_entries_recurrence
+  on brainy_archive_entries (recurrence_id, completion_date desc) where recurrence_id is not null;
+
+-- auth.uid(), or an error: the functions below act for a signed-in user only.
+create or replace function brainy_require_user()
+returns uuid
+language plpgsql stable security invoker set search_path = public
+as $$
+declare
+  uid uuid := auth.uid();
+begin
+  if uid is null then
+    raise exception 'Brainy functions must be called by a signed-in user (auth.uid() is null)';
+  end if;
+  return uid;
+end;
+$$;
+
+-- p_start + p_k * (p_every_n p_unit). Fixed series are always computed from
+-- first_due this way, so month ends never drift (Jan 31 -> Feb 28 -> Mar 31).
+create or replace function brainy_recurrence_step(p_start date, p_every_n integer, p_unit text, p_k integer)
+returns date
+language sql immutable security invoker set search_path = public
+as $$
+  select (p_start + case p_unit
+    when 'day' then make_interval(days => p_every_n * p_k)
+    when 'week' then make_interval(weeks => p_every_n * p_k)
+    when 'month' then make_interval(months => p_every_n * p_k)
+    when 'year' then make_interval(years => p_every_n * p_k)
+  end)::date
+$$;
+
+-- The first date of the series first_due + k * every_n unit (k >= 0) that is
+-- after p_after.
+create or replace function brainy_next_fixed_due(p_first_due date, p_every_n integer, p_unit text, p_after date)
+returns date
+language plpgsql immutable security invoker set search_path = public
+as $$
+declare
+  span interval;
+  k integer;
+begin
+  if p_after is null or p_after < p_first_due then
+    return p_first_due;
+  end if;
+  span := age(p_after, p_first_due);
+  -- Start just below the answer, then walk forward.
+  k := case p_unit
+    when 'day' then (p_after - p_first_due) / p_every_n
+    when 'week' then (p_after - p_first_due) / (7 * p_every_n)
+    when 'month' then ((extract(year from span) * 12 + extract(month from span)) / p_every_n)::integer
+    when 'year' then (extract(year from span) / p_every_n)::integer
+  end;
+  k := greatest(k - 1, 0);
+  while brainy_recurrence_step(p_first_due, p_every_n, p_unit, k) <= p_after loop
+    k := k + 1;
+  end loop;
+  return brainy_recurrence_step(p_first_due, p_every_n, p_unit, k);
+end;
+$$;
+
+-- When the occurrence after one finished on p_completed_on is due.
+--   completion: p_completed_on + every_n unit.
+--   fixed:      the first slot after the finished occurrence's due date, the
+--               completion date and today, so finishing early doesn't recreate
+--               the same slot and finishing late doesn't create a backlog.
+create or replace function brainy_recurrence_next_due(
+  p_rule brainy_recurrences, p_last_due date, p_completed_on date, p_today date
+)
+returns date
+language sql immutable security invoker set search_path = public
+as $$
+  select case p_rule.anchor
+    when 'completion' then brainy_recurrence_step(p_completed_on, p_rule.every_n, p_rule.unit, 1)
+    else brainy_next_fixed_due(p_rule.first_due, p_rule.every_n, p_rule.unit,
+                               greatest(p_last_due, p_completed_on, p_today))
+  end
+$$;
+
+-- Set a TODO's due date and derive its status: scheduled lead_days before the
+-- due date while that's still in the future, otherwise active. (A TODO has a
+-- scheduled_date if and only if it is scheduled.)
+create or replace function brainy_set_occurrence_due(p_todo_id uuid, p_due date, p_lead_days integer)
+returns void
+language sql security invoker set search_path = public
+as $$
+  update brainy_todos set
+    due = p_due,
+    status = case when p_due - p_lead_days > current_date then 'scheduled' else 'active' end,
+    scheduled_date = case when p_due - p_lead_days > current_date then p_due - p_lead_days end
+  where id = p_todo_id
+$$;
+
+-- Insert a rule's next open TODO, due on p_due. Collateral is never copied.
+create or replace function brainy_insert_occurrence(p_rule brainy_recurrences, p_due date)
+returns brainy_todos
+language plpgsql security invoker set search_path = public
+as $$
+declare
+  t brainy_todos;
+  shows_on date := p_due - p_rule.lead_days;
+  constraint_hit text;
+begin
+  insert into brainy_todos (
+    user_id, name, summary, status, priority, category, area, knowledge_path, notes,
+    due, scheduled_date, recurrence_id
+  ) values (
+    p_rule.user_id, p_rule.name, p_rule.summary,
+    case when shows_on > current_date then 'scheduled' else 'active' end,
+    p_rule.priority, p_rule.category, p_rule.area, p_rule.knowledge_path, p_rule.notes_template,
+    p_due, case when shows_on > current_date then shows_on end, p_rule.id
+  )
+  returning * into t;
+  return t;
+exception when unique_violation then
+  get stacked diagnostics constraint_hit = constraint_name;
+  if constraint_hit = 'unique_brainy_todo_name' then
+    raise exception 'Cannot create the TODO for rule "%": a TODO with that name already exists (duplicate name)', p_rule.name
+      using errcode = 'unique_violation',
+            hint = 'To turn that TODO into the rule''s open TODO, create the rule with adopt (recurrence create --adopt).';
+  end if;
+  raise;
+end;
+$$;
+
+-- Rules: a stopped rule stays stopped, stopped_at follows status.
+create or replace function brainy_recurrences_before_write()
+returns trigger
+language plpgsql security invoker set search_path = public
+as $$
+begin
+  if tg_op = 'INSERT' and new.status <> 'active' then
+    raise exception 'A new rule must be active';
+  end if;
+  if tg_op = 'UPDATE' and old.status = 'stopped' and new.status = 'active' then
+    raise exception 'Rule "%" is stopped, and a stopped rule stays stopped. Create a new rule instead.', old.name
+      using errcode = 'BRR03';
+  end if;
+  if new.status = 'stopped' and new.stopped_at is null then
+    new.stopped_at := now();
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists brainy_recurrences_before_write on brainy_recurrences;
+create trigger brainy_recurrences_before_write
+  before insert or update on brainy_recurrences
+  for each row execute function brainy_recurrences_before_write();
+
+-- A new rule gets its first TODO, due on first_due. Inside
+-- brainy_create_recurrence(p_adopt => true) it adopts the existing,
+-- unattached TODO of the same name instead (keeping its notes and history).
+create or replace function brainy_recurrences_after_insert()
+returns trigger
+language plpgsql security invoker set search_path = public
+as $$
+declare
+  adopt_id uuid;
+begin
+  if coalesce(current_setting('brainy.adopt_existing', true), '') = 'on' then
+    select id into adopt_id from brainy_todos
+      where user_id = new.user_id and name = new.name and recurrence_id is null
+      for update;
+    if adopt_id is null then
+      raise exception 'There is no TODO named "%" without a rule to adopt', new.name;
+    end if;
+    update brainy_todos set
+      recurrence_id = new.id,
+      summary = coalesce(new.summary, summary),
+      priority = new.priority,
+      category = new.category,
+      area = new.area,
+      knowledge_path = new.knowledge_path
+    where id = adopt_id;
+    perform brainy_set_occurrence_due(adopt_id, new.first_due, new.lead_days);
+  else
+    perform brainy_insert_occurrence(new, new.first_due);
+  end if;
+  return null;
+end;
+$$;
+
+drop trigger if exists brainy_recurrences_after_insert on brainy_recurrences;
+create trigger brainy_recurrences_after_insert
+  after insert on brainy_recurrences
+  for each row execute function brainy_recurrences_after_insert();
+
+-- Stopping detaches the open TODO; template edits are copied onto it (only
+-- the fields that changed, so the TODO's own edits to the others survive).
+-- Schedule edits wait for the next completion (or brainy_update_recurrence's
+-- p_recompute_open).
+create or replace function brainy_recurrences_after_update()
+returns trigger
+language plpgsql security invoker set search_path = public
+as $$
+begin
+  if old.status = 'active' and new.status = 'stopped' then
+    update brainy_todos set recurrence_id = null where recurrence_id = new.id;
+    return null;
+  end if;
+  if new.status = 'active'
+     and (new.summary, new.priority, new.category, new.area, new.knowledge_path)
+         is distinct from (old.summary, old.priority, old.category, old.area, old.knowledge_path) then
+    update brainy_todos t set
+      summary = case when new.summary is distinct from old.summary then new.summary else t.summary end,
+      priority = case when new.priority is distinct from old.priority then new.priority else t.priority end,
+      category = case when new.category is distinct from old.category then new.category else t.category end,
+      area = case when new.area is distinct from old.area then new.area else t.area end,
+      knowledge_path = case when new.knowledge_path is distinct from old.knowledge_path
+                            then new.knowledge_path else t.knowledge_path end
+    where t.recurrence_id = new.id;
+  end if;
+  return null;
+end;
+$$;
+
+drop trigger if exists brainy_recurrences_after_update on brainy_recurrences;
+create trigger brainy_recurrences_after_update
+  after update on brainy_recurrences
+  for each row execute function brainy_recurrences_after_update();
+
+create or replace function brainy_recurrences_no_delete()
+returns trigger
+language plpgsql security invoker set search_path = public
+as $$
+begin
+  raise exception 'Recurrence rules cannot be deleted (rule "%")', old.name
+    using errcode = 'BRR02',
+          hint = 'Stop it instead: recurrence stop ' || old.name;
+end;
+$$;
+
+drop trigger if exists brainy_recurrences_no_delete on brainy_recurrences;
+create trigger brainy_recurrences_no_delete
+  before delete on brainy_recurrences
+  for each row execute function brainy_recurrences_no_delete();
+
+-- The open TODO of an active rule can't be deleted, detached or re-pointed.
+-- brainy_complete_todo lets its own delete through by naming the TODO in the
+-- transaction-local setting brainy.completing_todo. A TODO can only be
+-- attached to an active rule of its own user.
+create or replace function brainy_todos_guard_recurrence()
+returns trigger
+language plpgsql security invoker set search_path = public
+as $$
+declare
+  old_rule brainy_recurrences;
+begin
+  if tg_op in ('UPDATE', 'DELETE') and old.recurrence_id is not null
+     and (tg_op = 'DELETE' or new.recurrence_id is distinct from old.recurrence_id) then
+    select * into old_rule from brainy_recurrences where id = old.recurrence_id;
+    if old_rule.status = 'active'
+       and (tg_op = 'UPDATE'
+            or coalesce(current_setting('brainy.completing_todo', true), '') <> old.id::text) then
+      raise exception 'TODO "%" repeats (rule "%"), so it cannot be %',
+        old.name, old_rule.name,
+        case tg_op when 'DELETE' then 'deleted' else 'detached from its rule' end
+        using errcode = 'BRR01',
+              hint = 'Finish it with "todo complete ' || old.name || '" or "todo skip ' || old.name ||
+                     '", or end the rule with "recurrence stop ' || old_rule.name || '".';
+    end if;
+  end if;
+  if tg_op in ('INSERT', 'UPDATE') and new.recurrence_id is not null
+     and (tg_op = 'INSERT' or new.recurrence_id is distinct from old.recurrence_id) then
+    if not exists (
+      select 1 from brainy_recurrences
+      where id = new.recurrence_id and user_id = new.user_id and status = 'active'
+    ) then
+      raise exception 'TODO "%" can only be attached to an active rule of yours', new.name;
+    end if;
+  end if;
+  if tg_op = 'DELETE' then
+    return old;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists brainy_todos_guard_recurrence on brainy_todos;
+create trigger brainy_todos_guard_recurrence
+  before insert or delete or update of recurrence_id on brainy_todos
+  for each row execute function brainy_todos_guard_recurrence();
+
+-- Create a rule (and, by the insert trigger, its first TODO). p_adopt attaches
+-- the existing TODO named p_name instead of creating one.
+create or replace function brainy_create_recurrence(
+  p_name text,
+  p_summary text,
+  p_every_n integer,
+  p_unit text,
+  p_anchor text,
+  p_first_due date,
+  p_lead_days integer default 7,
+  p_until date default null,
+  p_priority text default 'P2',
+  p_category text default 'uncategorized',
+  p_area text default null,
+  p_knowledge_path text default null,
+  p_notes_template text default null,
+  p_adopt boolean default false
+)
+returns brainy_recurrences
+language plpgsql security invoker set search_path = public
+as $$
+declare
+  uid uuid := brainy_require_user();
+  r brainy_recurrences;
+begin
+  perform set_config('brainy.adopt_existing', case when p_adopt then 'on' else '' end, true);
+  insert into brainy_recurrences (
+    user_id, name, summary, every_n, unit, anchor, first_due, lead_days, until,
+    priority, category, area, knowledge_path, notes_template
+  ) values (
+    uid, p_name, p_summary, p_every_n, p_unit, p_anchor, p_first_due, coalesce(p_lead_days, 7), p_until,
+    coalesce(p_priority, 'P2'), coalesce(p_category, 'uncategorized'), p_area, p_knowledge_path, p_notes_template
+  )
+  returning * into r;
+  perform set_config('brainy.adopt_existing', '', true);
+  return r;
+end;
+$$;
+
+-- Re-derive the open TODO's due date (and so its status) from the rule as it
+-- is now, as if its last completion had just happened under this schedule.
+create or replace function brainy_recompute_open(p_rule brainy_recurrences)
+returns void
+language plpgsql security invoker set search_path = public
+as $$
+declare
+  last brainy_archive_entries;
+  next_due date;
+begin
+  select * into last from brainy_archive_entries
+    where recurrence_id = p_rule.id
+    order by completion_date desc, created_at desc
+    limit 1;
+  if last.id is null then
+    next_due := p_rule.first_due;
+  else
+    next_due := brainy_recurrence_next_due(p_rule, (last.todo_snapshot ->> 'due')::date,
+                                           last.completion_date, last.created_at::date);
+  end if;
+  perform brainy_set_occurrence_due(t.id, next_due, p_rule.lead_days)
+    from brainy_todos t where t.recurrence_id = p_rule.id;
+end;
+$$;
+
+-- Change a rule. p_changes is a JSON object of the fields to set (null clears
+-- a nullable one). Template fields reach the open TODO at once (trigger);
+-- schedule fields from the next completion, or now with p_recompute_open.
+create or replace function brainy_update_recurrence(
+  p_name text,
+  p_changes jsonb default '{}',
+  p_recompute_open boolean default false
+)
+returns brainy_recurrences
+language plpgsql security invoker set search_path = public
+as $$
+declare
+  uid uuid := brainy_require_user();
+  allowed text[] := array['summary', 'priority', 'category', 'area', 'knowledge_path', 'notes_template',
+                          'every_n', 'unit', 'anchor', 'lead_days', 'first_due', 'until'];
+  c jsonb := coalesce(p_changes, '{}');
+  k text;
+  r brainy_recurrences;
+begin
+  if jsonb_typeof(c) <> 'object' then
+    raise exception 'p_changes must be a JSON object';
+  end if;
+  for k in select jsonb_object_keys(c) loop
+    if not (k = any(allowed)) then
+      raise exception 'Cannot change "%" on a rule (allowed: %)', k, array_to_string(allowed, ', ')
+        using hint = case k
+          when 'status' then 'Stop a rule with: recurrence stop ' || p_name
+          else 'Check the field name.' end;
+    end if;
+  end loop;
+  select * into r from brainy_recurrences where user_id = uid and name = p_name for update;
+  if not found then
+    raise exception 'Recurrence rule "%" not found', p_name using errcode = 'P0002';
+  end if;
+  update brainy_recurrences set
+    summary = case when c ? 'summary' then c ->> 'summary' else summary end,
+    priority = case when c ? 'priority' then c ->> 'priority' else priority end,
+    category = case when c ? 'category' then c ->> 'category' else category end,
+    area = case when c ? 'area' then c ->> 'area' else area end,
+    knowledge_path = case when c ? 'knowledge_path' then c ->> 'knowledge_path' else knowledge_path end,
+    notes_template = case when c ? 'notes_template' then c ->> 'notes_template' else notes_template end,
+    every_n = case when c ? 'every_n' then (c ->> 'every_n')::integer else every_n end,
+    unit = case when c ? 'unit' then c ->> 'unit' else unit end,
+    anchor = case when c ? 'anchor' then c ->> 'anchor' else anchor end,
+    lead_days = case when c ? 'lead_days' then (c ->> 'lead_days')::integer else lead_days end,
+    first_due = case when c ? 'first_due' then (c ->> 'first_due')::date else first_due end,
+    until = case when c ? 'until' then (c ->> 'until')::date else until end
+  where id = r.id
+  returning * into r;
+  if p_recompute_open and r.status = 'active' then
+    perform brainy_recompute_open(r);
+  end if;
+  return r;
+end;
+$$;
+
+-- Finish a TODO: the single archive path, one-off or recurring. In one
+-- transaction: snapshot the TODO and its collateral into the archive, append
+-- the month's summary, delete the TODO, and, if it has an active rule, create
+-- the next occurrence (or stop the rule once the next due date passes until).
+create or replace function brainy_complete_todo(
+  p_name text,
+  p_completed_on date default current_date,
+  p_summary text default null,
+  p_outcome text default 'done'
+)
+returns jsonb
+language plpgsql security invoker set search_path = public
+as $$
+declare
+  uid uuid := brainy_require_user();
+  t brainy_todos;
+  r brainy_recurrences;
+  nxt brainy_todos;
+  ym text;
+  summary_text text;
+  section text;
+  collateral jsonb;
+  next_due date;
+  stopped boolean := false;
+begin
+  if p_outcome is null or p_outcome not in ('done', 'skipped') then
+    raise exception 'outcome must be done or skipped (got %)', coalesce(p_outcome, 'null');
+  end if;
+  p_completed_on := coalesce(p_completed_on, current_date);
+  select * into t from brainy_todos where user_id = uid and name = p_name for update;
+  if not found then
+    raise exception 'TODO "%" not found', p_name using errcode = 'P0002';
+  end if;
+
+  summary_text := coalesce(nullif(btrim(p_summary), ''),
+                           case p_outcome when 'done' then 'Completed.' else 'Skipped.' end);
+  ym := to_char(p_completed_on, 'YYYY_MM');
+
+  -- 1. Snapshot. Binary collateral keeps its storage_path (the file stays in
+  -- storage); text collateral keeps its content, which the cascade would lose.
+  select jsonb_agg(jsonb_build_object(
+           'filename', filename, 'content_type', content_type,
+           'storage_path', storage_path, 'text_content', text_content) order by filename)
+    into collateral
+    from brainy_todo_collateral where todo_id = t.id;
+  insert into brainy_archive_entries (
+    user_id, todo_name, completion_date, year_month, summary_text,
+    todo_snapshot, collateral_snapshot, recurrence_id, outcome
+  ) values (
+    uid, t.name, p_completed_on, ym, summary_text,
+    to_jsonb(t) - 'id' - 'user_id', collateral, t.recurrence_id, p_outcome
+  );
+
+  -- 2. The month's summary.
+  section := E'\n\n## ' || t.name || ' (' ||
+             case p_outcome when 'done' then 'completed' else 'skipped' end || ' ' ||
+             to_char(p_completed_on, 'YYYY-MM-DD') || E')\n\n' || summary_text || E'\n';
+  insert into brainy_archive_summaries (user_id, year_month, content)
+    values (uid, ym, '# Archive — ' || replace(ym, '_', '-') || section)
+    on conflict (user_id, year_month) do update
+      set content = regexp_replace(coalesce(brainy_archive_summaries.content, ''), '\s+$', '') || section;
+
+  -- 3. Delete it (collateral cascades), past the recurring-TODO guard.
+  perform set_config('brainy.completing_todo', t.id::text, true);
+  delete from brainy_todos where id = t.id;
+  perform set_config('brainy.completing_todo', '', true);
+
+  -- 4. The next occurrence.
+  if t.recurrence_id is not null then
+    select * into r from brainy_recurrences where id = t.recurrence_id for update;
+    if r.status = 'active' then
+      next_due := brainy_recurrence_next_due(r, t.due, p_completed_on, current_date);
+      if r.until is not null and next_due > r.until then
+        update brainy_recurrences set status = 'stopped' where id = r.id;
+        stopped := true;
+      else
+        nxt := brainy_insert_occurrence(r, next_due);
+      end if;
+    end if;
+  end if;
+
+  return jsonb_build_object(
+    'name', t.name,
+    'archived', true,
+    'year_month', ym,
+    'outcome', p_outcome,
+    'recurrence_id', t.recurrence_id,
+    'rule_stopped', stopped,
+    'next', case when nxt.id is null then null else jsonb_build_object(
+      'name', nxt.name, 'due', nxt.due, 'status', nxt.status, 'scheduled_date', nxt.scheduled_date) end
+  );
+end;
+$$;
+
+-- Future due dates of an active rule after its open TODO (due p_open_due), up
+-- to p_to, until and p_cap dates. Counted from the open TODO's due date, or
+-- today if it's overdue, so for anchor = completion they're estimates.
+create or replace function brainy_project_dues(p_rule brainy_recurrences, p_open_due date, p_to date, p_cap integer)
+returns setof date
+language plpgsql stable security invoker set search_path = public
+as $$
+declare
+  base date := greatest(p_open_due, current_date);
+  d date := base;
+  i integer := 0;
+begin
+  while i < p_cap loop
+    i := i + 1;
+    if p_rule.anchor = 'completion' then
+      d := brainy_recurrence_step(base, p_rule.every_n, p_rule.unit, i);
+    else
+      d := brainy_next_fixed_due(p_rule.first_due, p_rule.every_n, p_rule.unit, d);
+    end if;
+    exit when d > p_to or (p_rule.until is not null and d > p_rule.until);
+    return next d;
+  end loop;
+end;
+$$;
+
+-- What's coming up: open TODOs due between p_from (null = no lower bound) and
+-- p_to, plus projected occurrences of active rules (projected = true, status
+-- null), optionally for one rule or category.
+create or replace function brainy_upcoming(
+  p_from date,
+  p_to date,
+  p_recurrence_id uuid default null,
+  p_category text default null
+)
+returns table (
+  name text, summary text, due date, status text, priority text, category text,
+  area text, recurrence_id uuid, projected boolean, overdue boolean
+)
+language plpgsql stable security invoker set search_path = public
+as $$
+#variable_conflict use_column
+declare
+  uid uuid := brainy_require_user();
+begin
+  if p_to is null then
+    raise exception 'p_to is required';
+  end if;
+  return query
+  select u.name, u.summary, u.due, u.status, u.priority, u.category, u.area, u.recurrence_id,
+         u.projected, (not u.projected and u.due < current_date) as overdue
+  from (
+    select t.name, t.summary, t.due, t.status, t.priority, t.category, t.area, t.recurrence_id,
+           false as projected
+    from brainy_todos t
+    where t.user_id = uid and t.due is not null
+      and t.due <= p_to and (p_from is null or t.due >= p_from)
+      and (p_recurrence_id is null or t.recurrence_id = p_recurrence_id)
+      and (p_category is null or t.category = p_category)
+    union all
+    select r.name, r.summary, p.due, null::text, r.priority, r.category, r.area, r.id, true
+    from brainy_recurrences r
+    join brainy_todos t on t.recurrence_id = r.id and t.due is not null
+    cross join lateral brainy_project_dues(r, t.due, p_to, 100) as p(due)
+    where r.user_id = uid and r.status = 'active'
+      and (p_from is null or p.due >= p_from)
+      and (p_recurrence_id is null or r.id = p_recurrence_id)
+      and (p_category is null or r.category = p_category)
+  ) u
+  order by u.due, u.projected, u.name;
+end;
+$$;
+
+-- Functions: signed-in users only (Supabase grants new functions to anon by
+-- default, and Postgres to PUBLIC).
+revoke all on function brainy_require_user() from public, anon;
+revoke all on function brainy_recurrence_step(date, integer, text, integer) from public, anon;
+revoke all on function brainy_next_fixed_due(date, integer, text, date) from public, anon;
+revoke all on function brainy_recurrence_next_due(brainy_recurrences, date, date, date) from public, anon;
+revoke all on function brainy_set_occurrence_due(uuid, date, integer) from public, anon;
+revoke all on function brainy_insert_occurrence(brainy_recurrences, date) from public, anon;
+revoke all on function brainy_recurrences_before_write() from public, anon;
+revoke all on function brainy_recurrences_after_insert() from public, anon;
+revoke all on function brainy_recurrences_after_update() from public, anon;
+revoke all on function brainy_recurrences_no_delete() from public, anon;
+revoke all on function brainy_todos_guard_recurrence() from public, anon;
+revoke all on function brainy_create_recurrence(text, text, integer, text, text, date, integer, date, text, text, text, text, text, boolean) from public, anon;
+revoke all on function brainy_recompute_open(brainy_recurrences) from public, anon;
+revoke all on function brainy_update_recurrence(text, jsonb, boolean) from public, anon;
+revoke all on function brainy_complete_todo(text, date, text, text) from public, anon;
+revoke all on function brainy_project_dues(brainy_recurrences, date, date, integer) from public, anon;
+revoke all on function brainy_upcoming(date, date, uuid, text) from public, anon;
+
+grant execute on function brainy_require_user() to authenticated;
+grant execute on function brainy_recurrence_step(date, integer, text, integer) to authenticated;
+grant execute on function brainy_next_fixed_due(date, integer, text, date) to authenticated;
+grant execute on function brainy_recurrence_next_due(brainy_recurrences, date, date, date) to authenticated;
+grant execute on function brainy_set_occurrence_due(uuid, date, integer) to authenticated;
+grant execute on function brainy_insert_occurrence(brainy_recurrences, date) to authenticated;
+grant execute on function brainy_recurrences_before_write() to authenticated;
+grant execute on function brainy_recurrences_after_insert() to authenticated;
+grant execute on function brainy_recurrences_after_update() to authenticated;
+grant execute on function brainy_recurrences_no_delete() to authenticated;
+grant execute on function brainy_todos_guard_recurrence() to authenticated;
+grant execute on function brainy_create_recurrence(text, text, integer, text, text, date, integer, date, text, text, text, text, text, boolean) to authenticated;
+grant execute on function brainy_recompute_open(brainy_recurrences) to authenticated;
+grant execute on function brainy_update_recurrence(text, jsonb, boolean) to authenticated;
+grant execute on function brainy_complete_todo(text, date, text, text) to authenticated;
+grant execute on function brainy_project_dues(brainy_recurrences, date, date, integer) to authenticated;
+grant execute on function brainy_upcoming(date, date, uuid, text) to authenticated;
+
+----------------------------------------------------------------------
 -- brainy_captures
 ----------------------------------------------------------------------
 create table if not exists brainy_captures (
@@ -398,6 +1070,7 @@ revoke all on table brainy_knowledge from anon;
 revoke all on table brainy_knowledge_attachments from anon;
 revoke all on table brainy_archive_entries from anon;
 revoke all on table brainy_archive_summaries from anon;
+revoke all on table brainy_recurrences from anon;
 revoke all on table brainy_captures from anon;
 revoke all on table brainy_capture_media from anon;
 revoke all on table brainy_scheduled_jobs from anon;
@@ -422,3 +1095,6 @@ create policy "Users manage own brainy_files" on storage.objects
     bucket_id = 'brainy_files'
     and auth.uid()::text = (storage.foldername(name))[1]
   );
+
+-- Tell PostgREST (the Supabase API) to pick up new tables and functions now.
+notify pgrst, 'reload schema';

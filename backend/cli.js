@@ -16,6 +16,7 @@ Resources:
   todo                 Manage TODOs (CRUD, archive, collateral)
   capture              Manage captures (list, get, media, process, delete)
   knowledge            Manage knowledge entries (list, get, upsert)
+  recurrence           Manage recurring TODO rules (create, list, get, update, stop, history)
   check-integrity      Run data integrity checks
   promote-scheduled    Promote scheduled TODOs whose date has arrived
   backup               Export the whole store to a local folder [--target <p>] [--force] [--config <p>]
@@ -50,16 +51,55 @@ Actions:
            [--field notes --stdin]                  Pipe notes via stdin (guarded against '?' corruption)
            [--field notes --clear]                  Blank the notes deliberately (empty content is otherwise an error)
            [--field notes --append --file <path>]   Add to the end of the notes (no need to re-send them)
-  delete <name>                                    Delete a TODO
-  archive <name> --summary-text <t>                Archive a completed TODO (summary is required —
-           [--completion-date <d>]                  it is the only thing that survives archiving)
+  delete <name>                                    Delete a TODO (refused for a recurring TODO whose rule
+                                                    is active: complete, skip or stop the rule instead)
+  complete <name> [--date <YYYY-MM-DD>]            Finish a TODO: archive it and, if it repeats, create
+           [--summary-text <t>]                     its next occurrence (date defaults to today)
+  skip <name> [--summary-text <t>]                 Skip this occurrence of a recurring TODO: archived as
+                                                    skipped, and the next occurrence is created
+  archive <name> --summary-text <t>                Same as complete, with the summary required (it is
+           [--completion-date <d>]                  the only thing that survives archiving)
+  upcoming [--days <n>] [--category <c>]           What's due in the next n days (default 30), overdue
+  upcoming --from <d> --to <d> [--category <c>]    included, plus projected repeats; or an exact range
   collateral list <name>                           List collateral files
   collateral add <name> <filepath> [--replace]    Attach a file (--replace to overwrite existing)
   collateral remove <name> <filename>              Remove an attachment
   collateral get <name> <filename>                 Get collateral content
 
 Statuses: inbox, active, later, scheduled
-Priorities: P0 (urgent), P1 (high), P2 (medium), P3 (low)`,
+Priorities: P0 (urgent), P1 (high), P2 (medium), P3 (low)
+
+Recurring TODOs (see "recurrence help") are finished with complete or skip, never deleted.`,
+
+  recurrence: `Usage: node backend/cli.js recurrence <action> [options]
+
+A rule repeats a TODO. Each active rule always has exactly one open TODO (named after
+the rule); finishing it with "todo complete" or "todo skip" creates the next one.
+
+Actions:
+  create --name <n> --summary <s> --every <n>      Create a rule and its first TODO, due on --first-due
+           --unit day|week|month|year
+           --anchor completion|fixed               completion: next due = done date + interval;
+                                                    fixed: next slot of first-due + k * interval
+           --first-due <YYYY-MM-DD>
+           [--lead-days <n>]                        Show the TODO n days before it is due (default 7);
+                                                    until then it is scheduled
+           [--until <date>]                         No occurrences due after this date
+           [--priority <p>] [--category <c>] [--area <a>] [--knowledge-path <path>]
+           [--field notes --file <path>]            Notes copied onto each new occurrence
+           [--adopt]                                Attach the existing TODO named --name instead of
+                                                    creating one (keeps its notes)
+  list [--category <c>] [--all]                    Active rules with their next due date (--all: stopped too)
+  get <name>                                       The rule, its next due date and recent completions
+  update <name> [create's options, not --name]     Change a rule. Summary, priority, category, area and
+           [--recompute]                            knowledge path reach the open TODO at once; schedule
+                                                    changes apply from the next completion, or now with
+                                                    --recompute. An empty value clears --until/--area/
+                                                    --knowledge-path; --field notes --clear the notes.
+  stop <name>                                      Stop a rule for good: its open TODO becomes a one-off
+  history <name>                                   Every completion and skip of the rule
+
+Rules are never deleted.`,
 
   capture: `Usage: node backend/cli.js capture <action> [options]
 
@@ -188,7 +228,7 @@ function parseArgs(argv) {
   return { args, positional, rawFlags };
 }
 
-const KNOWN_RESOURCES = ['todo', 'capture', 'knowledge', 'job', 'scheduler'];
+const KNOWN_RESOURCES = ['todo', 'capture', 'knowledge', 'recurrence', 'job', 'scheduler'];
 
 // Flags accepted by every command. `--format` selects output shape; `--help`/`-h`
 // short-circuits to usage text before anything else runs.
@@ -207,6 +247,23 @@ const UPDATE_FIELD_FLAGS = [
   'summary', 'status', 'priority', 'category', 'due', 'scheduledDate', 'blockedBy',
   'field', 'file', 'stdin', 'clear',
 ];
+
+// Rule fields settable on `recurrence create` and `recurrence update`, as
+// camelCase flag keys mapped to their column names.
+const RECURRENCE_FIELDS = {
+  summary: 'summary',
+  every: 'every_n',
+  unit: 'unit',
+  anchor: 'anchor',
+  firstDue: 'first_due',
+  leadDays: 'lead_days',
+  until: 'until',
+  priority: 'priority',
+  category: 'category',
+  area: 'area',
+  knowledgePath: 'knowledge_path',
+};
+const RECURRENCE_FIELD_FLAGS = Object.keys(RECURRENCE_FIELDS);
 
 // Every command's contract, keyed by resource then by action ('' for resources
 // that take no action):
@@ -241,6 +298,17 @@ const FLAG_SPEC = {
       maxPositional: 3,
       usage: 'todo archive <name> --summary-text "<text>" [--completion-date <YYYY-MM-DD>]',
     },
+    complete: {
+      flags: ['name', 'date', 'summaryText'],
+      maxPositional: 3,
+      usage: 'todo complete <name> [--date <YYYY-MM-DD>] [--summary-text "<text>"]',
+    },
+    skip: { flags: ['name', 'summaryText'], maxPositional: 3, usage: 'todo skip <name> [--summary-text "<text>"]' },
+    upcoming: {
+      flags: ['days', 'from', 'to', 'category'],
+      maxPositional: 2,
+      usage: 'todo upcoming [--days <n> | --from <date> --to <date>] [--category <c>]',
+    },
     'collateral list': { flags: [], maxPositional: 4, usage: 'todo collateral list <name>' },
     'collateral add': { flags: ['replace'], maxPositional: 5, usage: 'todo collateral add <name> <filepath> [--replace]' },
     'collateral remove': { flags: [], maxPositional: 5, usage: 'todo collateral remove <name> <filename>' },
@@ -266,6 +334,22 @@ const FLAG_SPEC = {
     'attachment add': { flags: ['replace'], maxPositional: 5, usage: 'knowledge attachment add <path> <filepath> [--replace]' },
     'attachment remove': { flags: [], maxPositional: 5, usage: 'knowledge attachment remove <path> <filename>' },
     'attachment get': { flags: [], maxPositional: 5, usage: 'knowledge attachment get <path> <filename>' },
+  },
+  recurrence: {
+    create: {
+      flags: ['name', ...RECURRENCE_FIELD_FLAGS, ...NOTES_FLAGS, 'adopt'],
+      maxPositional: 2,
+      usage: 'recurrence create --name <n> --summary <s> --every <n> --unit <u> --anchor completion|fixed --first-due <date> [options]',
+    },
+    list: { flags: ['category', 'all'], maxPositional: 2, usage: 'recurrence list [--category <c>] [--all]' },
+    get: { flags: [], maxPositional: 3, usage: 'recurrence get <name>' },
+    update: {
+      flags: [...RECURRENCE_FIELD_FLAGS, ...NOTES_FLAGS, 'clear', 'recompute'],
+      maxPositional: 3,
+      usage: 'recurrence update <name> --<field> <value> [...] [--recompute]',
+    },
+    stop: { flags: [], maxPositional: 3, usage: 'recurrence stop <name>' },
+    history: { flags: [], maxPositional: 3, usage: 'recurrence history <name>' },
   },
   'check-integrity': { '': { flags: [], maxPositional: 1, usage: 'check-integrity' } },
   'promote-scheduled': { '': { flags: [], maxPositional: 1, usage: 'promote-scheduled' } },
@@ -317,6 +401,8 @@ const FLAG_SPEC = {
 // test suite asserts the two tables stay in sync.
 const FLAG_ARITY = {
   // boolean
+  adopt: 'boolean',
+  recompute: 'boolean',
   all: 'boolean',
   append: 'boolean',
   clear: 'boolean',
@@ -329,6 +415,15 @@ const FLAG_ARITY = {
   stdin: 'boolean',
   // value (non-empty required)
   action: 'value',
+  anchor: 'value',
+  date: 'value',
+  days: 'value',
+  every: 'value',
+  firstDue: 'value',
+  from: 'value',
+  leadDays: 'value',
+  to: 'value',
+  unit: 'value',
   category: 'value',
   detail: 'value',
   job: 'value',
@@ -359,6 +454,9 @@ const FLAG_ARITY = {
   target: 'value',
   topic: 'value',
   // clearable (empty value allowed, and means "clear this field")
+  area: 'clearable',
+  knowledgePath: 'clearable',
+  until: 'clearable',
   blockedBy: 'clearable',
   allowedTools: 'clearable',
   cron: 'clearable',
@@ -385,6 +483,16 @@ const VALUE_HINTS = {
   due: '2026-01-01',
   scheduledDate: '2026-01-01',
   completionDate: '2026-01-01',
+  date: '2026-01-01',
+  firstDue: '2026-01-01',
+  until: '2026-01-01',
+  from: '2026-01-01',
+  to: '2026-01-31',
+  days: '30',
+  every: '6',
+  unit: 'month',
+  anchor: 'completion',
+  leadDays: '7',
   path: 'category/topic.md',
   prefix: 'tools/',
 };
@@ -773,6 +881,9 @@ function output(data, format) {
       console.log(`Status: ${data.status} | Priority: ${data.priority} | Category: ${data.category}`);
       if (data.due) console.log(`Due: ${data.due}`);
       if (data.scheduled_date) console.log(`Scheduled: ${data.scheduled_date}`);
+      if (data.recurrence) console.log(describeTodoRecurrence(data));
+      if (data.area) console.log(`Area: ${data.area}`);
+      if (data.knowledge_path) console.log(`Knowledge: ${data.knowledge_path}`);
       if (data.blocked_by?.length) console.log(`Blocked by: ${data.blocked_by.join(', ')}`);
       if (data.collateral?.length) {
         const names = data.collateral.map((c) => typeof c === 'string' ? c : c.filename);
@@ -797,6 +908,239 @@ function output(data, format) {
     }
   } else {
     console.log(data);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Recurring TODOs
+// ---------------------------------------------------------------------------
+
+const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const RECURRENCE_UNITS = ['day', 'week', 'month', 'year'];
+const RECURRENCE_ANCHORS = ['completion', 'fixed'];
+const PRIORITIES = ['P0', 'P1', 'P2', 'P3'];
+
+function isValidDate(s) {
+  const m = DATE_RE.exec(s || '');
+  if (!m) return false;
+  const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+  return d.getUTCFullYear() === +m[1] && d.getUTCMonth() === +m[2] - 1 && d.getUTCDate() === +m[3];
+}
+
+// Today (+ offset days) on this machine's calendar, as YYYY-MM-DD.
+function localDate(offsetDays = 0) {
+  const d = new Date();
+  d.setDate(d.getDate() + offsetDays);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function fail(message) {
+  console.error(message);
+  process.exit(1);
+}
+
+function assertDateFlag(command, flag, value) {
+  if (value !== undefined && value !== '' && !isValidDate(value)) {
+    fail(`${command}: ${flag} must be a date (YYYY-MM-DD), got "${value}"`);
+  }
+}
+
+// "every 6 months (from completion)", "every year (fixed schedule)".
+function describeSchedule(r) {
+  const n = Number(r.every_n);
+  const every = n === 1 ? `every ${r.unit}` : `every ${n} ${r.unit}s`;
+  return `${every} (${r.anchor === 'completion' ? 'from completion' : 'fixed schedule'})`;
+}
+
+function describeTodoRecurrence(todo) {
+  const r = todo.recurrence;
+  let line = `Repeats ${describeSchedule(r)}, ${r.last_done ? `last done ${r.last_done}` : 'not done yet'}`;
+  if (r.until) line += `, until ${r.until}`;
+  if (r.name !== todo.name) line += ` (rule: ${r.name})`;
+  return line;
+}
+
+// "boards due 2027-01-01 [scheduled, shows up 2026-12-25]"
+function describeOccurrence(t) {
+  const state = t.status === 'scheduled' && t.scheduled_date
+    ? `scheduled, shows up ${t.scheduled_date}`
+    : t.status;
+  return `${t.name} due ${t.due} [${state}]`;
+}
+
+function firstParagraph(text) {
+  return String(text || '').split(/\n\s*\n/)[0].replace(/\s+/g, ' ').trim();
+}
+
+function printCompletion(verb, result) {
+  console.log(`${verb}: ${result.name} -> ${result.year_month}`);
+  if (result.next) console.log(`Next: ${describeOccurrence(result.next)}`);
+  if (result.rule_stopped) {
+    console.log('Its rule has passed its until date and is now stopped: no next occurrence.');
+  }
+}
+
+// Flags -> rule columns. Empty values clear the clearable fields; numbers and
+// enums are checked here so a typo fails before any network call (the
+// database enforces the same rules).
+function recurrenceFieldsFromArgs(args, command) {
+  const fields = {};
+  for (const [flag, column] of Object.entries(RECURRENCE_FIELDS)) {
+    if (args[flag] === undefined) continue;
+    fields[column] = args[flag] === '' ? null : args[flag];
+  }
+  if (fields.every_n !== undefined) {
+    if (!/^\d+$/.test(fields.every_n) || Number(fields.every_n) < 1) {
+      fail(`${command}: --every must be a whole number of at least 1, got "${args.every}"`);
+    }
+    fields.every_n = Number(fields.every_n);
+  }
+  if (fields.lead_days !== undefined) {
+    if (!/^\d+$/.test(fields.lead_days)) {
+      fail(`${command}: --lead-days must be a whole number of days (0 or more), got "${args.leadDays}"`);
+    }
+    fields.lead_days = Number(fields.lead_days);
+  }
+  if (fields.unit !== undefined && !RECURRENCE_UNITS.includes(fields.unit)) {
+    fail(`${command}: --unit must be one of ${RECURRENCE_UNITS.join(', ')}, got "${fields.unit}"`);
+  }
+  if (fields.anchor !== undefined && !RECURRENCE_ANCHORS.includes(fields.anchor)) {
+    fail(`${command}: --anchor must be completion or fixed, got "${fields.anchor}"`);
+  }
+  if (fields.priority !== undefined && !PRIORITIES.includes(fields.priority)) {
+    fail(`${command}: --priority must be one of ${PRIORITIES.join(', ')}, got "${fields.priority}"`);
+  }
+  assertDateFlag(command, '--first-due', args.firstDue);
+  assertDateFlag(command, '--until', args.until);
+  return fields;
+}
+
+async function readNotesTemplate(args, command) {
+  assertNotesFlags(args, command, { allowClear: command === 'recurrence update' });
+  if (args.clear) return null;
+  if (args.field === 'notes') {
+    return readContentInput(args, 'notes template', command,
+      'To blank the notes template deliberately, use: recurrence update <name> --field notes --clear');
+  }
+  return undefined;
+}
+
+function formatUpcoming(row) {
+  const flags = `${row.overdue ? ' OVERDUE' : ''}${row.projected ? ' (projected)' : ''}`;
+  const summary = row.summary ? ` — ${row.summary}` : '';
+  const status = row.projected || !row.status ? '' : ` [${row.status}]`;
+  const priority = row.priority ? ` ${row.priority}` : '';
+  return `- ${row.due}${flags} ${row.name}${summary}${status}${priority}`;
+}
+
+function formatRuleLine(r) {
+  let next;
+  if (r.status === 'stopped') next = 'stopped';
+  else if (!r.open) next = 'no open TODO';
+  else next = `next due ${r.open.due || '(none)'}${r.open.due && r.open.due < localDate() ? ' (OVERDUE)' : ''}`;
+  const summary = r.summary ? ` — ${r.summary}` : '';
+  const area = r.area ? ` (${r.area})` : '';
+  return `- **${r.name}**${summary} · ${describeSchedule(r)} · ${next} [${r.priority}]${area}`;
+}
+
+function formatHistoryLine(h) {
+  const summary = firstParagraph(h.summary_text);
+  return `- ${h.completion_date} ${h.outcome || 'done'}${summary ? ` — ${summary}` : ''}`;
+}
+
+function printRule(r) {
+  console.log(`# ${r.name}`);
+  if (r.summary) console.log(r.summary);
+  const lead = Number(r.lead_days) === 0
+    ? 'shows up when due'
+    : `shows up ${r.lead_days} day${Number(r.lead_days) === 1 ? '' : 's'} before`;
+  console.log(`Repeats ${describeSchedule(r)} from ${r.first_due}, ${lead}${r.until ? `, until ${r.until}` : ''}`);
+  console.log(`Status: ${r.status}${r.stopped_at ? ` (since ${r.stopped_at})` : ''} | Priority: ${r.priority} | ` +
+    `Category: ${r.category}${r.area ? ` | Area: ${r.area}` : ''}`);
+  if (r.knowledge_path) console.log(`Knowledge: ${r.knowledge_path}`);
+  if (r.open) {
+    const overdue = r.open.due && r.open.due < localDate() ? ' (OVERDUE)' : '';
+    console.log(`Next due: ${r.open.due || '(none)'}${overdue} — TODO ${r.open.name} [${r.open.status}]`);
+  } else {
+    console.log(r.status === 'stopped' ? 'No open TODO (the rule is stopped).' : 'No open TODO.');
+  }
+  if (r.history && r.history.length) {
+    console.log('\nRecent completions:');
+    for (const h of r.history) console.log(formatHistoryLine(h));
+  } else {
+    console.log('\nNot done yet.');
+  }
+  if (r.notes_template) console.log(`\nNotes template:\n${r.notes_template}`);
+}
+
+async function handleRecurrence(storage, action, rest, args, format) {
+  if (!action || action === 'help') { showHelp('recurrence'); return; }
+  const name = rest[0];
+  const needName = (usage) => { if (!name) fail(`Usage: ${usage}`); };
+  if (action === 'create') {
+    const missing = ['name', 'summary', 'every', 'unit', 'anchor', 'firstDue']
+      .filter((f) => args[f] === undefined || args[f] === '')
+      .map((f) => `--${f.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`);
+    if (missing.length) {
+      fail(`Usage: ${FLAG_SPEC.recurrence.create.usage}\nrecurrence create: missing ${missing.join(', ')}`);
+    }
+    const fields = recurrenceFieldsFromArgs(args, 'recurrence create');
+    const notes = await readNotesTemplate(args, 'recurrence create');
+    const rule = await storage.createRecurrence({
+      name: args.name,
+      ...fields,
+      ...(notes !== undefined ? { notes_template: notes } : {}),
+      adopt: !!args.adopt,
+    });
+    await audit(storage, 'create', 'recurrence', rule.name, describeSchedule(rule));
+    if (format === 'json') { output(rule, format); return; }
+    console.log(`Created rule: ${rule.name}, ${describeSchedule(rule)}`);
+    if (rule.open) console.log(`${args.adopt ? 'Adopted' : 'First'} TODO: ${describeOccurrence(rule.open)}`);
+  } else if (action === 'list') {
+    const rules = await storage.listRecurrences({ category: args.category, all: !!args.all });
+    if (format === 'json') { output(rules, format); return; }
+    if (!rules.length) { console.log('No recurrence rules.'); return; }
+    for (const r of rules) console.log(formatRuleLine(r));
+  } else if (action === 'get') {
+    needName('recurrence get <name>');
+    const rule = await storage.getRecurrence(name);
+    if (!rule) fail(`Recurrence rule '${name}' not found`);
+    if (format === 'json') output(rule, format);
+    else printRule(rule);
+  } else if (action === 'update') {
+    needName(FLAG_SPEC.recurrence.update.usage);
+    const fields = recurrenceFieldsFromArgs(args, 'recurrence update');
+    const notes = await readNotesTemplate(args, 'recurrence update');
+    if (notes !== undefined) fields.notes_template = notes;
+    if (!Object.keys(fields).length && !args.recompute) {
+      fail(`Usage: ${FLAG_SPEC.recurrence.update.usage}\n` +
+        'Nothing to update: pass at least one rule option (see "recurrence help") or --recompute.');
+    }
+    const rule = await storage.updateRecurrence(name, fields, { recompute: !!args.recompute });
+    await audit(storage, 'update', 'recurrence', name,
+      Object.keys(fields).join(', ') + (args.recompute ? ' (recompute)' : ''));
+    if (format === 'json') { output(rule, format); return; }
+    console.log(`Updated rule: ${rule.name}${args.recompute ? ' (open TODO recomputed)' : ''}`);
+  } else if (action === 'stop') {
+    needName('recurrence stop <name>');
+    const result = await storage.stopRecurrence(name);
+    await audit(storage, 'stop', 'recurrence', name);
+    if (format === 'json') { output(result, format); return; }
+    console.log(`Stopped rule: ${name}`);
+    if (result.detached_todo) {
+      console.log(`'${result.detached_todo}' is now a one-off TODO: complete or delete it as usual.`);
+    }
+  } else if (action === 'history') {
+    needName('recurrence history <name>');
+    const rows = await storage.recurrenceHistory(name);
+    if (format === 'json') { output(rows, format); return; }
+    if (!rows.length) { console.log('Not done yet.'); return; }
+    for (const h of rows) console.log(formatHistoryLine(h));
+  } else {
+    console.error(`Unknown recurrence action: ${action}\n`);
+    showHelp('recurrence');
+    process.exit(1);
   }
 }
 
@@ -1175,12 +1519,56 @@ async function main() {
           );
           process.exit(1);
         }
-        const result = await storage.archiveTodo(name, {
+        assertDateFlag('todo archive', '--completion-date', args.completionDate);
+        // An alias for complete: one database transaction, which also creates
+        // a recurring TODO's next occurrence.
+        const result = await storage.completeTodo(name, {
           summaryText: args.summaryText,
           completionDate: args.completionDate,
+          outcome: 'done',
         });
         await audit(storage, 'archive', 'todo', name, args.summaryText);
-        console.log(`Archived: ${result.name} -> ${result.year_month}`);
+        if (format === 'json') output(result, format);
+        else printCompletion('Archived', result);
+      } else if (action === 'complete' || action === 'skip') {
+        const name = rest[0] || args.name;
+        if (!name) { console.error(`Usage: ${FLAG_SPEC.todo[action].usage}`); process.exit(1); }
+        assertDateFlag('todo complete', '--date', args.date);
+        const outcome = action === 'skip' ? 'skipped' : 'done';
+        const options = action === 'skip'
+          ? { summaryText: args.summaryText, outcome }
+          : { completionDate: args.date, summaryText: args.summaryText, outcome };
+        const result = await storage.completeTodo(name, options);
+        await audit(storage, action, 'todo', name, args.summaryText);
+        if (format === 'json') output(result, format);
+        else printCompletion(action === 'skip' ? 'Skipped' : 'Completed', result);
+      } else if (action === 'upcoming') {
+        let from = null;
+        let to;
+        if (args.days !== undefined) {
+          if (args.from !== undefined || args.to !== undefined) {
+            fail('todo upcoming: use either --days or --from/--to, not both.');
+          }
+          if (!/^\d+$/.test(args.days) || Number(args.days) < 1) {
+            fail(`todo upcoming: --days must be a whole number of at least 1, got "${args.days}"`);
+          }
+          to = localDate(Number(args.days));
+        } else if (args.from !== undefined || args.to !== undefined) {
+          assertDateFlag('todo upcoming', '--from', args.from);
+          assertDateFlag('todo upcoming', '--to', args.to);
+          if (args.to === undefined) fail('todo upcoming: --from needs --to (or use --days <n>).');
+          if (args.from !== undefined && args.from > args.to) {
+            fail(`todo upcoming: --from ${args.from} is after --to ${args.to}`);
+          }
+          from = args.from === undefined ? null : args.from;
+          to = args.to;
+        } else {
+          to = localDate(30);
+        }
+        const rows = await storage.upcoming({ from, to, category: args.category });
+        if (format === 'json') { output(rows, format); return; }
+        if (!rows.length) { console.log('Nothing due.'); return; }
+        for (const row of rows) console.log(formatUpcoming(row));
       } else {
         console.error(`Unknown todo action: ${action}\n`);
         showHelp('todo');
@@ -1350,6 +1738,8 @@ async function main() {
         force: !!args.force,
       });
       console.log(formatBackupResult(result));
+    } else if (resource === 'recurrence') {
+      await handleRecurrence(storage, action, rest, args, format);
     } else if (resource === 'job') {
       await handleJob(storage, action, rest, args, format);
     } else if (resource === 'scheduler') {
@@ -1361,6 +1751,9 @@ async function main() {
     }
   } catch (err) {
     console.error(`Error: ${err.message}`);
+    // Database errors carry a hint (e.g. how to finish a recurring TODO
+    // instead of deleting it).
+    if (err.hint) console.error(`Hint: ${err.hint}`);
     process.exit(1);
   }
 }

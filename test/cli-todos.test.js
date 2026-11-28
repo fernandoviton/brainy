@@ -9,7 +9,7 @@ const mockStorage = {
   createTodo: jest.fn(),
   updateTodo: jest.fn(),
   deleteTodo: jest.fn(),
-  archiveTodo: jest.fn(),
+  completeTodo: jest.fn(),
   listKnowledge: jest.fn(),
   getKnowledge: jest.fn(),
   upsertKnowledge: jest.fn(),
@@ -156,13 +156,14 @@ describe('todo list — default status filter', () => {
 // Chunk 2: notes_snapshot removed from archive
 // ---------------------------------------------------------------------------
 describe('todo archive — no notes_snapshot', () => {
-  test('archiveTodo is called without notes_snapshot expectation', async () => {
-    mockStorage.archiveTodo.mockResolvedValue({ name: 'old-task', archived: true, year_month: '2026_04' });
+  test('completeTodo is called without notes_snapshot expectation', async () => {
+    mockStorage.completeTodo.mockResolvedValue({ name: 'old-task', archived: true, year_month: '2026_04' });
 
     const { output } = await runCLI(['todo', 'archive', 'old-task', '--summary-text', 'Done.', '--completion-date', '2026-04-11']);
-    expect(mockStorage.archiveTodo).toHaveBeenCalledWith('old-task', {
+    expect(mockStorage.completeTodo).toHaveBeenCalledWith('old-task', {
       summaryText: 'Done.',
       completionDate: '2026-04-11',
+      outcome: 'done',
     });
     expect(output[0]).toContain('Archived');
   });

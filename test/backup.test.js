@@ -226,6 +226,31 @@ describe('exportBackup — file tree', () => {
     expect(written).toEqual({ id: 'j1', name: 'nightly-backup', trigger: 'schedule', cron: '0 3 * * *' });
   });
 
+  test('a recurring TODO keeps its rule link, area and knowledge path in the frontmatter', async () => {
+    const targetPath = tmpTarget();
+    const storage = fakeStore({
+      todos: [{ name: 'oil-boards', status: 'active', recurrence_id: 'r1', area: 'kitchen', knowledge_path: 'home/k.md' }],
+    });
+    await callExport({ storage, targetPath, force: true });
+    const written = fs.readFileSync(path.join(targetPath, 'todos', 'oil-boards.md'), 'utf8');
+    expect(written).toContain('recurrence_id: r1');
+    expect(written).toContain('area: kitchen');
+    expect(written).toContain('knowledge_path: home/k.md');
+  });
+
+  test('writes recurrence rules to recurrences/<name>.json and counts them', async () => {
+    const targetPath = tmpTarget();
+    const rule = {
+      id: 'r1', name: 'oil-boards', every_n: 6, unit: 'month', anchor: 'completion', first_due: '2027-01-01',
+      status: 'active', updated_at: 'x',
+    };
+    const storage = fakeStore({ recurrences: [rule] });
+    const result = await callExport({ storage, targetPath, force: true });
+    const written = JSON.parse(fs.readFileSync(path.join(targetPath, 'recurrences', 'oil-boards.json'), 'utf8'));
+    expect(written).toEqual(rule);
+    expect(result.counts.recurrences).toBe(1);
+  });
+
   test('downloads binary files to files/<storage_path>', async () => {
     const targetPath = tmpTarget();
     const storage = fakeStore({

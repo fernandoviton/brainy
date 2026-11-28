@@ -64,6 +64,7 @@ const mockStorageFrom = jest.fn(() => ({
 
 const supabase = {
   from: jest.fn(() => buildChain()),
+  rpc: jest.fn(() => Promise.resolve(_mockResult)),
   storage: { from: mockStorageFrom },
 };
 
@@ -72,6 +73,7 @@ function resetMock() {
   _mockSignedUrls = { data: [], error: null };
   _mockRemoveResult = { data: null, error: null };
   supabase.from.mockImplementation(() => buildChain());
+  supabase.rpc.mockImplementation(() => Promise.resolve(_mockResult));
   supabase.storage.from.mockImplementation(() => ({
     createSignedUrls: jest.fn(() => Promise.resolve(_mockSignedUrls)),
     remove: jest.fn(() => Promise.resolve(_mockRemoveResult)),

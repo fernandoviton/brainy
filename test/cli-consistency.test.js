@@ -27,7 +27,14 @@ const mockStorage = {
   createTodo: jest.fn(),
   updateTodo: jest.fn(),
   deleteTodo: jest.fn(),
-  archiveTodo: jest.fn(),
+  completeTodo: jest.fn(),
+  createRecurrence: jest.fn(),
+  updateRecurrence: jest.fn(),
+  stopRecurrence: jest.fn(),
+  listRecurrences: jest.fn(),
+  getRecurrence: jest.fn(),
+  recurrenceHistory: jest.fn(),
+  upcoming: jest.fn(),
   listKnowledge: jest.fn(),
   getKnowledge: jest.fn(),
   upsertKnowledge: jest.fn(),
@@ -148,7 +155,16 @@ beforeEach(() => {
   mockStorage.createTodo.mockResolvedValue({ name: 'a', status: 'inbox' });
   mockStorage.updateTodo.mockResolvedValue({ name: 'a', status: 'active' });
   mockStorage.deleteTodo.mockResolvedValue({ name: 'a' });
-  mockStorage.archiveTodo.mockResolvedValue({ name: 'a', year_month: '2026_01' });
+  mockStorage.completeTodo.mockResolvedValue({ name: 'a', year_month: '2026_01' });
+  mockStorage.upcoming.mockResolvedValue([]);
+  const rule = { id: 'r', name: 'a', summary: 's', every_n: 1, unit: 'year', anchor: 'fixed', lead_days: 7,
+    first_due: '2026-01-01', status: 'active', priority: 'P2', category: 'c', open: null, history: [] };
+  mockStorage.createRecurrence.mockResolvedValue(rule);
+  mockStorage.updateRecurrence.mockResolvedValue(rule);
+  mockStorage.stopRecurrence.mockResolvedValue({ name: 'a', stopped: true, detached_todo: 'a' });
+  mockStorage.listRecurrences.mockResolvedValue([rule]);
+  mockStorage.getRecurrence.mockResolvedValue(rule);
+  mockStorage.recurrenceHistory.mockResolvedValue([]);
   mockStorage.listCollateral.mockResolvedValue([{ filename: 'f.md', content_type: 'text/markdown', is_text: true }]);
   mockStorage.addCollateral.mockResolvedValue({ filename: 'f.md', content_type: 'text/markdown', is_text: true, replaced: false });
   mockStorage.removeCollateral.mockResolvedValue({ filename: 'f.md', removed: true });
@@ -187,6 +203,9 @@ const ALL_COMMANDS = [
   ['todo update', ['todo', 'update', 'a', '--status', 'active']],
   ['todo delete', ['todo', 'delete', 'a']],
   ['todo archive', ['todo', 'archive', 'a', '--summary-text', 'done', '--completion-date', '2026-01-01']],
+  ['todo complete', ['todo', 'complete', 'a', '--date', '2026-01-01', '--summary-text', 'done']],
+  ['todo skip', ['todo', 'skip', 'a', '--summary-text', 'not needed']],
+  ['todo upcoming', ['todo', 'upcoming', '--days', '30']],
   ['todo collateral list', ['todo', 'collateral', 'list', 'a']],
   ['todo collateral add', ['todo', 'collateral', 'add', 'a', '/p/f.md']],
   ['todo collateral get', ['todo', 'collateral', 'get', 'a', 'f.md']],
@@ -202,6 +221,12 @@ const ALL_COMMANDS = [
   ['knowledge attachment add', ['knowledge', 'attachment', 'add', 'a.md', '/p/f.pdf']],
   ['knowledge attachment get', ['knowledge', 'attachment', 'get', 'a.md', 'f.pdf']],
   ['knowledge attachment remove', ['knowledge', 'attachment', 'remove', 'a.md', 'f.pdf']],
+  ['recurrence create', ['recurrence', 'create', '--name', 'a', '--summary', 's', '--every', '1', '--unit', 'year', '--anchor', 'fixed', '--first-due', '2026-01-01']],
+  ['recurrence list', ['recurrence', 'list']],
+  ['recurrence get', ['recurrence', 'get', 'a']],
+  ['recurrence update', ['recurrence', 'update', 'a', '--every', '2']],
+  ['recurrence stop', ['recurrence', 'stop', 'a']],
+  ['recurrence history', ['recurrence', 'history', 'a']],
   ['check-integrity', ['check-integrity']],
   ['promote-scheduled', ['promote-scheduled']],
 ];
@@ -638,7 +663,7 @@ describe('AXIS 11: destructive-if-empty paths are guarded', () => {
     const { exitCode } = await runCLI(['todo', 'archive', 'a', '--completion-date', '2026-01-01']);
 
     expect(exitCode).toBe(1);
-    expect(mockStorage.archiveTodo).not.toHaveBeenCalled();
+    expect(mockStorage.completeTodo).not.toHaveBeenCalled();
   });
 
   // A bare `todo update <name>` has nothing to write. Reporting "Updated:" for

@@ -146,3 +146,23 @@ describe('hash', () => {
     expect(B.parseHash('#priority=P7&access_token=abc&archived=yes')).toEqual(EMPTY);
   });
 });
+
+describe('recurring TODOs', () => {
+  test('repeatsLabel describes the rule briefly', () => {
+    expect(B.repeatsLabel({ every_n: 6, unit: 'month', anchor: 'completion' })).toBe('every 6 months');
+    expect(B.repeatsLabel({ every_n: 1, unit: 'year', anchor: 'fixed' })).toBe('every year');
+    expect(B.repeatsLabel(null)).toBe('repeats');
+  });
+
+  test('repeatsTitle explains how to finish it', () => {
+    expect(B.repeatsTitle({ name: 'r', every_n: 2, unit: 'week', anchor: 'completion' }))
+      .toBe('Repeats every 2 weeks (from completion). Finish it with "todo complete" or "todo skip"; it can\'t be deleted while the rule is active.');
+    expect(B.repeatsTitle({ name: 'r', every_n: 1, unit: 'month', anchor: 'fixed' })).toMatch(/^Repeats every month \(fixed schedule\)\./);
+  });
+
+  test('errorText adds the database hint when there is one', () => {
+    expect(B.errorText({ message: 'boom' })).toBe('boom');
+    expect(B.errorText({ message: 'TODO "x" repeats', hint: 'Finish it with "todo complete x".' }))
+      .toBe('TODO "x" repeats. Finish it with "todo complete x".');
+  });
+});

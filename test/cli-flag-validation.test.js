@@ -15,7 +15,7 @@ const mockStorage = {
   createTodo: jest.fn(),
   updateTodo: jest.fn(),
   deleteTodo: jest.fn(),
-  archiveTodo: jest.fn(),
+  completeTodo: jest.fn(),
   listKnowledge: jest.fn(),
   getKnowledge: jest.fn(),
   upsertKnowledge: jest.fn(),
@@ -116,7 +116,7 @@ beforeEach(() => {
   mockStorage.createTodo.mockResolvedValue({ name: 'a', status: 'inbox' });
   mockStorage.updateTodo.mockResolvedValue({ name: 'a', status: 'active' });
   mockStorage.deleteTodo.mockResolvedValue({ name: 'a' });
-  mockStorage.archiveTodo.mockResolvedValue({ name: 'a', year_month: '2026_01' });
+  mockStorage.completeTodo.mockResolvedValue({ name: 'a', year_month: '2026_01' });
   mockStorage.listCollateral.mockResolvedValue([]);
   mockStorage.addCollateral.mockResolvedValue({ filename: 'f.md', content_type: 'text/markdown', is_text: true, replaced: false });
   mockStorage.removeCollateral.mockResolvedValue({ filename: 'f.md' });
@@ -778,7 +778,7 @@ describe('commands reject invocations that would write nothing useful', () => {
 
     expect(exitCode).toBe(1);
     expect(errors).toMatch(/--summary-text/);
-    expect(mockStorage.archiveTodo).not.toHaveBeenCalled();
+    expect(mockStorage.completeTodo).not.toHaveBeenCalled();
   });
 
   test('todo update with no field flags is rejected instead of a no-op write', async () => {

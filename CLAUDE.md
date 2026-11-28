@@ -39,7 +39,7 @@ Config is in `.env`.
 
 ### CLI Reference
 
-All three resources (**todo**, **capture**, **knowledge**) support `list` and `get <identifier>`. All commands support `--format json|text` (`text` = the default human output; anything else is rejected).
+The resources (**todo**, **capture**, **knowledge**, **recurrence**) support `list` and `get <identifier>`. All commands support `--format json|text` (`text` = the default human output; anything else is rejected).
 
 **Arguments are validated — a bad argument is an error, not a no-op.** Each of the following exits **1**, names the offender, and touches no storage:
 - an unknown or misspelled flag (`--priorty`), or one the command doesn't support (`todo delete --priority P1`)
@@ -57,7 +57,8 @@ So a non-zero exit here means *nothing was written* — fix the argument and re-
 
 | Resource    | Identifier | Extra actions                                       |
 |-------------|------------|-----------------------------------------------------|
-| todo        | `<name>`   | create, update, delete, archive                     |
+| todo        | `<name>`   | create, update, delete, complete, skip, archive, upcoming |
+| recurrence  | `<name>`   | create, update, stop, history                       |
 | capture     | `<id>`     | media, process                                      |
 | knowledge   | `<path>`   | upsert `<path>` --file/--stdin (content required), attachment |
 
@@ -83,7 +84,10 @@ Utilities: `check-integrity`, `promote-scheduled`, `backup`, `job`, `scheduler` 
 - `todo create --name <n> --summary <s> [--status <s>] [--priority <p>] [--due <date>] [--field notes --file <path>]`
 - `todo update <name> [--status <s>] [--priority <p>] [--field notes --file <path>|--stdin|--clear]` — at least one field flag is required
 - `todo update <name> --field notes --append --file <path>` — add a section to the end of the notes without re-sending the existing text (use this whenever you're adding, not rewriting)
-- `todo archive <name> --summary-text "<t>" [--completion-date <YYYY-MM-DD>]` — `--summary-text` is **required** (archiving deletes the TODO and keeps only this summary)
+- `todo complete <name> [--date <YYYY-MM-DD>] [--summary-text "<t>"]` — finish a TODO (one-off or recurring): archives it and, if it repeats, creates the next occurrence in the same database transaction
+- `todo skip <name> [--summary-text "<t>"]` — skip this occurrence of a recurring TODO (archived with outcome `skipped`; the next occurrence is created)
+- `todo archive <name> --summary-text "<t>" [--completion-date <YYYY-MM-DD>]` — an alias for `complete` with `--summary-text` **required** (archiving deletes the TODO and keeps only this summary)
+- `todo upcoming [--days <n> | --from <d> --to <d>] [--category <c>]` — what's due (default: next 30 days, overdue included), plus projected repeats of recurring TODOs
 - `capture list [--all]` · `capture get <id>` · `capture process <id>`
 - `knowledge list [--prefix <path>]` · `knowledge get <path>` · `knowledge upsert <path> --stdin [--summary <s>]`
 
@@ -125,6 +129,21 @@ Jobs (shell commands or headless `claude -p` agent runs) are stored in Supabase 
   - For each, launch a T3 coding thread in its own worktree using the brief, then update the TODO: drop the prefix, and note the thread in its notes.
   - In a session without T3 tools, show the briefs instead.
 
+### Recurring TODOs
+
+A **rule** (`recurrence`) repeats a TODO. Each active rule always has exactly one open TODO, named after the rule; the database enforces this (see `sql/SCHEMA.md`).
+
+- **Finish a recurring TODO with `todo complete` or `todo skip`**, never by rescheduling it by hand or deleting it. `todo delete` on it is refused while its rule is active. To end the repetition, `recurrence stop <name>`: the open TODO becomes a one-off.
+- To snooze one occurrence, just change the TODO's `--due` (and `--scheduled-date`).
+- `recurrence create --name <n> --summary <s> --every <n> --unit day|week|month|year --anchor completion|fixed --first-due <date> [--lead-days <n>] [--until <date>] [--priority] [--category] [--area <room/zone>] [--knowledge-path <path>] [--field notes --file <path>] [--adopt]`
+  - `completion`: the next one is due `every` after it was done (oil the boards). `fixed`: on a calendar series from `--first-due` (May/Nov filters, the Nov 30 backflow test).
+  - `--lead-days` (default 7): the TODO stays `scheduled` until that many days before it's due.
+  - `--adopt` turns an existing TODO of that name into the rule's open TODO, keeping its notes.
+  - Long-lived material (manuals, part numbers) goes on the `--knowledge-path` entry; collateral stays with each archived occurrence.
+- `recurrence list [--category <c>] [--all]` · `recurrence get <name>` (next due, recent completions) · `recurrence history <name>` · `recurrence stop <name>`
+- `recurrence update <name> [create's options except --name] [--recompute]` — summary/priority/category/area/knowledge path reach the open TODO at once; schedule changes apply from the next completion, or now with `--recompute`. An empty value clears `--until`/`--area`/`--knowledge-path`.
+- `todo get` shows the rule: "Repeats every 6 months (from completion), last done YYYY-MM-DD".
+
 ### TODO Statuses
 - `inbox` — Newly captured, not yet triaged
 - `active` — Currently being worked on
@@ -147,9 +166,9 @@ Big trips can have a planning page on Brainy's site: `https://fernandoviton.gith
 
 When a TODO is completed:
 1. **Extract learnings** → update knowledge via CLI and/or `CLAUDE.md`
-2. **Archive** via CLI:
+2. **Archive** via CLI (for a recurring TODO this also creates its next occurrence):
    ```bash
-   node backend/cli.js todo archive <name> --summary-text "<completion summary>" --completion-date <YYYY-MM-DD>
+   node backend/cli.js todo complete <name> --summary-text "<completion summary>" --date <YYYY-MM-DD>
    ```
 3. **Keep everything** — no retention policy, all history preserved
 

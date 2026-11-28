@@ -112,6 +112,7 @@ main { padding: 1rem 1.2rem; max-width: 1500px; margin: 0 auto; }
 #detail-close { font-size: 1.4rem; line-height: 1; padding: .1rem .6rem; }
 .detail-meta { display: flex; flex-wrap: wrap; gap: .4rem .7rem; align-items: center; margin-bottom: .6rem; }
 .badge.status { background: var(--accent-soft); color: var(--ink); }
+.badge.repeats { background: #dcefe3; color: #1f5a36; font-weight: 500; cursor: help; }
 #detail .summary { font-size: 1rem; margin: 0 0 .8rem; }
 .plain-notes { white-space: pre-wrap; font: inherit; margin: 0; }
 .ref-link { color: var(--accent); }

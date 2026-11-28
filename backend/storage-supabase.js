@@ -72,6 +72,8 @@ async function getTodo(name) {
     .select('filename, content_type, text_content')
     .eq('todo_id', data.id);
 
+  const recurrence = data.recurrence_id ? await getTodoRecurrence(userId, data.recurrence_id) : null;
+
   return {
     name: data.name,
     summary: data.summary || '',
@@ -83,11 +85,45 @@ async function getTodo(name) {
     scheduled_date: data.scheduled_date ? String(data.scheduled_date) : null,
     blocked_by: data.blocked_by || [],
     notes: data.notes || null,
+    area: data.area || null,
+    knowledge_path: data.knowledge_path || null,
+    recurrence_id: data.recurrence_id || null,
+    recurrence,
     collateral: (collateral || []).map((c) => ({
       filename: c.filename,
       content_type: c.content_type,
       is_text: c.text_content !== null,
     })),
+  };
+}
+
+// The rule a recurring TODO belongs to, and when it was last done.
+async function getTodoRecurrence(userId, recurrenceId) {
+  const { data: rule, error } = await supabase
+    .from('brainy_recurrences')
+    .select('name, every_n, unit, anchor, lead_days, until, status')
+    .eq('user_id', userId)
+    .eq('id', recurrenceId)
+    .maybeSingle();
+  if (error) throw error;
+  if (!rule) return null;
+  const { data: last, error: lastErr } = await supabase
+    .from('brainy_archive_entries')
+    .select('completion_date')
+    .eq('user_id', userId)
+    .eq('recurrence_id', recurrenceId)
+    .eq('outcome', 'done')
+    .order('completion_date', { ascending: false })
+    .limit(1);
+  if (lastErr) throw lastErr;
+  return {
+    name: rule.name,
+    every_n: rule.every_n,
+    unit: rule.unit,
+    anchor: rule.anchor,
+    lead_days: rule.lead_days,
+    until: rule.until ? String(rule.until) : null,
+    last_done: last && last.length ? String(last[0].completion_date) : null,
   };
 }
 
@@ -185,69 +221,19 @@ async function deleteTodo(name) {
   return { name, deleted: true };
 }
 
-async function archiveTodo(name, { summaryText, completionDate }) {
-  const userId = await getUserId();
-  completionDate = completionDate || new Date().toISOString().split('T')[0];
-  const yearMonth = completionDate.substring(0, 7).replace('-', '_');
-
-  // Get the full TODO
-  const { data: todo, error: fetchErr } = await supabase
-    .from('brainy_todos')
-    .select('*')
-    .eq('user_id', userId)
-    .eq('name', name)
-    .single();
-  if (fetchErr) throw fetchErr;
-
-  // Get collateral — preserve enough to render archived items identically
-  // to live ones: filename, content_type, storage_path (for binary blobs,
-  // which persist in storage past the cascade delete), text_content (for
-  // text-only rows, which would otherwise be lost when the metadata row
-  // is deleted).
-  const { data: collateral } = await supabase
-    .from('brainy_todo_collateral')
-    .select('filename, content_type, storage_path, text_content')
-    .eq('todo_id', todo.id);
-
-  // Create archive entry
-  const { error: archiveErr } = await supabase.from('brainy_archive_entries').insert({
-    user_id: userId,
-    todo_name: name,
-    completion_date: completionDate,
-    year_month: yearMonth,
-    summary_text: summaryText || 'Completed.',
-    todo_snapshot: { ...todo, id: undefined, user_id: undefined },
-    collateral_snapshot: collateral?.length > 0 ? collateral : null,
-  });
-  if (archiveErr) throw archiveErr;
-
-  // Update or create archive summary
-  const { data: existingSummary } = await supabase
-    .from('brainy_archive_summaries')
-    .select('id, content')
-    .eq('user_id', userId)
-    .eq('year_month', yearMonth)
-    .single();
-
-  const newSection = `\n\n## ${name} (completed ${completionDate})\n\n${summaryText || 'Completed.'}\n`;
-
-  if (existingSummary) {
-    await supabase
-      .from('brainy_archive_summaries')
-      .update({ content: existingSummary.content.trimEnd() + newSection })
-      .eq('id', existingSummary.id);
-  } else {
-    await supabase.from('brainy_archive_summaries').insert({
-      user_id: userId,
-      year_month: yearMonth,
-      content: `# Archive — ${yearMonth.replace('_', '-')}` + newSection,
-    });
-  }
-
-  // Delete the TODO (cascade deletes collateral)
-  await supabase.from('brainy_todos').delete().eq('id', todo.id);
-
-  return { name, archived: true, year_month: yearMonth };
+// Finish a TODO, one-off or recurring: the single archive path. One database
+// transaction (brainy_complete_todo) snapshots it and its collateral into the
+// archive, appends the month's summary, deletes it and, if it repeats,
+// creates the next occurrence. outcome: 'done' or 'skipped'.
+async function completeTodo(name, { summaryText, completionDate, outcome = 'done' } = {}) {
+  await getUserId();
+  const params = { p_name: name };
+  if (completionDate) params.p_completed_on = completionDate;
+  if (summaryText) params.p_summary = summaryText;
+  params.p_outcome = outcome;
+  const { data, error } = await supabase.rpc('brainy_complete_todo', params);
+  if (error) throw error;
+  return data;
 }
 
 async function listKnowledge(prefix) {
@@ -340,6 +326,7 @@ async function exportAll() {
     captures,
     captureMedia,
     scheduledJobs,
+    recurrences,
   ] = await Promise.all([
     all('brainy_todos', '*'),
     all('brainy_todo_collateral', 'todo_id, filename, content_type, text_content, storage_path'),
@@ -350,6 +337,7 @@ async function exportAll() {
     all('brainy_captures', '*'),
     all('brainy_capture_media', 'capture_id, filename, content_type, storage_path'),
     all('brainy_scheduled_jobs', '*'),
+    all('brainy_recurrences', '*'),
   ]);
 
   return {
@@ -362,6 +350,7 @@ async function exportAll() {
     captures,
     captureMedia,
     scheduledJobs,
+    recurrences,
   };
 }
 
@@ -453,6 +442,157 @@ async function promoteScheduled() {
   if (updateErr) throw updateErr;
 
   return scheduled.map((t) => t.name);
+}
+
+// ---------------------------------------------------------------------------
+// Recurring TODOs (rules in brainy_recurrences). The database enforces every
+// rule (see sql/setup.sql); these are thin calls into its functions.
+// ---------------------------------------------------------------------------
+
+const RECURRENCES = 'brainy_recurrences';
+
+// Rule fields (snake_case, as stored) -> brainy_create_recurrence parameters.
+const CREATE_RECURRENCE_PARAMS = [
+  'name', 'summary', 'every_n', 'unit', 'anchor', 'first_due', 'lead_days', 'until',
+  'priority', 'category', 'area', 'knowledge_path', 'notes_template', 'adopt',
+];
+
+async function getRuleRow(userId, name) {
+  const { data, error } = await supabase
+    .from(RECURRENCES)
+    .select('*')
+    .eq('user_id', userId)
+    .eq('name', name)
+    .maybeSingle();
+  if (error) throw error;
+  return data || null;
+}
+
+async function getOpenOccurrence(userId, recurrenceId) {
+  const { data, error } = await supabase
+    .from('brainy_todos')
+    .select('name, due, status, scheduled_date')
+    .eq('user_id', userId)
+    .eq('recurrence_id', recurrenceId)
+    .maybeSingle();
+  if (error) throw error;
+  return data || null;
+}
+
+// Creates the rule and (in the same transaction) its first TODO, or with
+// `adopt` attaches the existing TODO of that name.
+async function createRecurrence(fields) {
+  const userId = await getUserId();
+  const params = {};
+  for (const key of CREATE_RECURRENCE_PARAMS) {
+    if (fields[key] !== undefined && fields[key] !== null) params[`p_${key}`] = fields[key];
+  }
+  const { data, error } = await supabase.rpc('brainy_create_recurrence', params);
+  if (error) throw error;
+  return { ...data, open: await getOpenOccurrence(userId, data.id) };
+}
+
+// `changes` uses the stored field names; null clears a nullable field.
+// `recompute` re-derives the open TODO's due date from the new schedule.
+async function updateRecurrence(name, changes, { recompute = false } = {}) {
+  await getUserId();
+  const { data, error } = await supabase.rpc('brainy_update_recurrence', {
+    p_name: name,
+    p_changes: changes,
+    p_recompute_open: recompute,
+  });
+  if (error) throw error;
+  return data;
+}
+
+// The database detaches the open TODO, which becomes a one-off.
+async function stopRecurrence(name) {
+  const userId = await getUserId();
+  const rule = await getRuleRow(userId, name);
+  if (!rule) throw new Error(`Recurrence rule '${name}' not found`);
+  if (rule.status === 'stopped') throw new Error(`Recurrence rule '${name}' is already stopped`);
+  const open = await getOpenOccurrence(userId, rule.id);
+  const { data, error } = await supabase
+    .from(RECURRENCES)
+    .update({ status: 'stopped' })
+    .eq('user_id', userId)
+    .eq('id', rule.id)
+    .select('id, name, status, stopped_at');
+  if (error) throw error;
+  if (!data || !data.length) throw new Error(`Recurrence rule '${name}' was not stopped`);
+  return { name, stopped: true, detached_todo: open ? open.name : null };
+}
+
+async function listRecurrences({ category, all } = {}) {
+  const userId = await getUserId();
+  let query = supabase.from(RECURRENCES).select('*').eq('user_id', userId);
+  if (!all) query = query.eq('status', 'active');
+  if (category) query = query.eq('category', category);
+  const { data: rules, error } = await query.order('name');
+  if (error) throw error;
+  if (!rules || !rules.length) return [];
+
+  const { data: open, error: openErr } = await supabase
+    .from('brainy_todos')
+    .select('recurrence_id, name, due, status')
+    .eq('user_id', userId)
+    .in('recurrence_id', rules.map((r) => r.id));
+  if (openErr) throw openErr;
+  const byRule = new Map((open || []).map(({ recurrence_id: id, ...t }) => [id, t]));
+  return rules.map((r) => ({ ...r, open: byRule.get(r.id) || null }));
+}
+
+const RECENT_COMPLETIONS = 5;
+
+// The rule, its open TODO (next due) and its last few completions.
+async function getRecurrence(name) {
+  const userId = await getUserId();
+  const rule = await getRuleRow(userId, name);
+  if (!rule) return null;
+  const open = await getOpenOccurrence(userId, rule.id);
+  const { data: history, error } = await supabase
+    .from('brainy_archive_entries')
+    .select('todo_name, completion_date, outcome, summary_text')
+    .eq('user_id', userId)
+    .eq('recurrence_id', rule.id)
+    .order('completion_date', { ascending: false })
+    .limit(RECENT_COMPLETIONS);
+  if (error) throw error;
+  return { ...rule, open, history: history || [] };
+}
+
+async function recurrenceHistory(name) {
+  const userId = await getUserId();
+  const rule = await getRuleRow(userId, name);
+  if (!rule) throw new Error(`Recurrence rule '${name}' not found`);
+  const { data, error } = await supabase
+    .from('brainy_archive_entries')
+    .select('todo_name, completion_date, outcome, summary_text')
+    .eq('user_id', userId)
+    .eq('recurrence_id', rule.id)
+    .order('completion_date', { ascending: false });
+  if (error) throw error;
+  return data || [];
+}
+
+// Open TODOs due in [from, to] (from null = no lower bound) plus projected
+// occurrences of active rules. `recurrence` is a rule name.
+async function upcoming({ from = null, to, category = null, recurrence = null } = {}) {
+  const userId = await getUserId();
+  let recurrenceId = null;
+  if (recurrence) {
+    const rule = await getRuleRow(userId, recurrence);
+    if (!rule) throw new Error(`Recurrence rule '${recurrence}' not found`);
+    recurrenceId = rule.id;
+  }
+  const { data, error } = await supabase.rpc('brainy_upcoming', {
+    p_from: from,
+    p_to: to,
+    p_category: category,
+    p_recurrence_id: recurrenceId,
+  });
+  if (error) throw error;
+  return data || [];
 }
 
 // ---------------------------------------------------------------------------
@@ -1223,13 +1363,20 @@ module.exports = {
   createTodo,
   updateTodo,
   deleteTodo,
-  archiveTodo,
+  completeTodo,
   listKnowledge,
   getKnowledge,
   upsertKnowledge,
   exportAll,
   checkIntegrity,
   promoteScheduled,
+  createRecurrence,
+  updateRecurrence,
+  stopRecurrence,
+  listRecurrences,
+  getRecurrence,
+  recurrenceHistory,
+  upcoming,
   listCaptures,
   listCaptureMedia,
   createSignedMediaUrls,

@@ -152,7 +152,20 @@ node backend/cli.js todo update my-task --field notes --clear
 # Archive a completed TODO (--summary-text is required)
 node backend/cli.js todo archive my-task --summary-text "Done, learned Y"
 
-# Delete a TODO
+# Finish a TODO (archives it; a recurring one gets its next occurrence)
+node backend/cli.js todo complete my-task --summary-text "Done" --date 2026-11-20
+node backend/cli.js todo skip oil-cutting-boards --summary-text "Still fine"
+
+# What's due in the next 60 days, overdue first, with projected repeats
+node backend/cli.js todo upcoming --days 60
+
+# A recurring TODO: every 6 months, counted from when it's done
+node backend/cli.js recurrence create --name oil-cutting-boards --summary "Oil the cutting boards" \
+  --every 6 --unit month --anchor completion --first-due 2026-12-01 --area kitchen
+node backend/cli.js recurrence list
+node backend/cli.js recurrence stop oil-cutting-boards   # the open TODO becomes a one-off
+
+# Delete a TODO (refused for a recurring TODO whose rule is active)
 node backend/cli.js todo delete my-task
 ```
 
