@@ -18,7 +18,7 @@
       ['demo-clean-garage', 'active', 'P2', 'home', 'Clear one shelf in the demo garage', null],
       ['demo-learn-juggling', 'later', 'P3', 'fun', 'Learn to juggle three example balls', null],
       ['demo-backup-photos', 'later', 'P2', 'tech', 'Back up the pretend photo library', d(-10)],
-      ['demo-reorder-filters', 'scheduled', 'P2', 'home', 'Order replacement demo filters', null, d(14)],
+      ['demo-reorder-filters', 'scheduled', 'P2', 'home', 'Order replacement demo filters', d(21), d(14)],
       ['demo-check-tires', 'scheduled', 'P1', 'errands', 'Check the sample car tires', d(1), d(5)],
     ];
     return list.map(function (r, i) {
@@ -39,8 +39,11 @@
     'demo-fix-faucet': '## Plan\n\n- Buy a demo washer\n- See also `demo-paint-fence`',
   };
 
-  // Extra tables for the detail drawer: attachments and the archive.
-  function tables() {
+  // Extra tables for the detail drawer: attachments, the archive, and the
+  // rule behind demo-reorder-filters (due on its first_due, shown 7 days early).
+  function tables(today) {
+    var core = root.BoardCore || (typeof require !== 'undefined' ? require('./core') : null);
+    today = today || core.localToday();
     return {
       brainy_todo_collateral: [
         { id: 'c1', todo_id: 'demo-4', filename: 'parts.md', content_type: 'text/markdown', text_content: '# Parts list\n\n- one demo washer', storage_path: null },
@@ -55,12 +58,69 @@
       ],
       brainy_knowledge: [],
       brainy_recurrences: [
-        { id: 'demo-rule-1', name: 'demo-reorder-filters', every_n: 6, unit: 'month', anchor: 'fixed' },
+        { id: 'demo-rule-1', name: 'demo-reorder-filters', summary: 'Order replacement demo filters', priority: 'P2',
+          category: 'home', area: 'demo utility closet', knowledge_path: 'home/demo-filters.md',
+          notes_template: '- Check the demo filter size\n- Order two', every_n: 6, unit: 'month', anchor: 'fixed',
+          lead_days: 7, first_due: core.addDays(today, 21), until: null, status: 'active', stopped_at: null },
       ],
     };
   }
 
-  var api = { rows: rows, tables: tables };
+  // Mock mode's stand-ins for what the database does with rules (see
+  // sql/SCHEMA.md, "Recurring TODOs"), roughly: enough for the drawer's
+  // Repeats section to visibly work. The real rules live in sql/setup.sql.
+  var RULE_FIELDS = ['summary', 'priority', 'category', 'area', 'knowledge_path', 'notes_template',
+    'every_n', 'unit', 'anchor', 'lead_days', 'first_due', 'until'];
+  var COPIED = ['summary', 'priority', 'category', 'area', 'knowledge_path'];
+
+  function mockOptions(today) {
+    var core = root.BoardCore || (typeof require !== 'undefined' ? require('./core') : null);
+    var t = tables(today);
+    var rules = t.brainy_recurrences;
+    var fail = function (message, hint) { return { data: null, error: { message: message, hint: hint || null } }; };
+
+    function updateRecurrence(args, client) {
+      var c = args.p_changes || {};
+      var bad = Object.keys(c).filter(function (k) { return RULE_FIELDS.indexOf(k) === -1; })[0];
+      if (bad) return fail('Cannot change "' + bad + '" on a rule (allowed: ' + RULE_FIELDS.join(', ') + ')', 'Check the field name.');
+      var rule = rules.filter(function (r) { return r.name === args.p_name; })[0];
+      if (!rule) return fail('Recurrence rule "' + args.p_name + '" not found');
+      var next = Object.assign({}, rule, c);
+      if (!(next.every_n > 0)) return fail('new row for relation "brainy_recurrences" violates check constraint "brainy_recurrences_every_n_check"');
+      if (!(next.lead_days >= 0)) return fail('new row for relation "brainy_recurrences" violates check constraint "brainy_recurrences_lead_days_check"');
+      if (next.until && next.until < next.first_due) return fail('new row for relation "brainy_recurrences" violates check constraint "brainy_recurrence_until_after_first_due"');
+      Object.assign(rule, next);
+      var open = client.rows.filter(function (r) { return r.recurrence_id === rule.id; })[0];
+      if (open) {
+        COPIED.forEach(function (k) { if (k in c) open[k] = c[k]; });
+        // Never completed in mock mode, so recomputing puts it back on first_due.
+        if (args.p_recompute_open && rule.status === 'active') {
+          var showsOn = core.addDays(rule.first_due, -rule.lead_days);
+          var later = showsOn > core.localToday();
+          open.due = rule.first_due;
+          open.status = later ? 'scheduled' : 'active';
+          open.scheduled_date = later ? showsOn : null;
+        }
+      }
+      return { data: Object.assign({}, rule), error: null };
+    }
+
+    return {
+      table: 'brainy_todos',
+      tables: t,
+      rpc: { brainy_update_recurrence: updateRecurrence },
+      triggers: {
+        // Stopping detaches the open TODO, which becomes a one-off.
+        brainy_recurrences: function (rule, client) {
+          if (rule.status !== 'stopped') return;
+          if (!rule.stopped_at) rule.stopped_at = new Date().toISOString();
+          client.rows.forEach(function (r) { if (r.recurrence_id === rule.id) r.recurrence_id = null; });
+        },
+      },
+    };
+  }
+
+  var api = { rows: rows, tables: tables, mockOptions: mockOptions };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.BoardFixture = api;
 })(this);

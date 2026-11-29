@@ -320,6 +320,131 @@ describe('recurring TODOs', () => {
   });
 });
 
+describe('the Repeats section in the details drawer (mock mode)', () => {
+  const fixture = require('../../../frontend/browse/todos/fixture');
+  const D = require('../../../frontend/browse/todos/detail');
+  const rule = () => fixture.tables(B.localToday()).brainy_recurrences[0];
+  const section = () => $('#detail-body .rule');
+  const form = () => $('#detail-body .rule-form');
+  const field = (n) => form().elements.namedItem(n);
+  const open = async (name) => { loadPage('#todo=' + name); await flush(); await flush(); };
+  const editRule = () => $('#detail-body .rule-edit').click();
+  const save = async () => { form().dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); await flush(); await flush(); };
+
+  test('a recurring TODO shows its rule: schedule, lead time, until, area, knowledge path, notes template, status', async () => {
+    const r = rule();
+    await open(r.name);
+    const text = section().textContent;
+    expect(section().querySelector('h3').textContent).toBe('Repeats');
+    expect(text).toContain(D.describeSchedule(r));
+    const facts = Object.fromEntries($$('#detail-body .rule-facts dt').map((dt) => [dt.textContent, dt.nextElementSibling.textContent]));
+    expect(facts['Shows up']).toBe(D.describeLead(r));
+    expect(facts.Schedule).toBe(D.describeSchedule(r));
+    expect(text).toContain(r.until ? r.until : 'No end date');
+    expect(text).toContain(r.area);
+    expect(section().querySelector('a.rule-knowledge').getAttribute('href')).toBe('../knowledge/#knowledge=' + encodeURIComponent(r.knowledge_path));
+    expect(section().querySelector('.rule-template').textContent).toBe(r.notes_template);
+    expect(section().querySelector('.rule-status').textContent).toBe('Active');
+    expect(form().hidden).toBe(true);
+  });
+
+  test('one-off and archived TODOs have no Repeats section', async () => {
+    await open('demo-fix-faucet');
+    expect($('#detail-body .card-notes')).not.toBeNull();
+    expect(section()).toBeNull();
+    await open('demo-old-taxes');
+    expect($('#detail-body').textContent).toMatch(/Archived/);
+    expect(section()).toBeNull();
+  });
+
+  test('Edit rule opens a form filled from the rule, with the anchors explained', async () => {
+    const r = rule();
+    await open(r.name);
+    editRule();
+    expect(form().hidden).toBe(false);
+    expect(field('every_n').value).toBe(String(r.every_n));
+    expect(field('unit').value).toBe(r.unit);
+    expect(field('anchor').value).toBe(r.anchor);
+    expect(field('first_due').type).toBe('date');
+    expect(field('until').type).toBe('date');
+    expect(field('notes_template').tagName).toBe('TEXTAREA');
+    expect(field('recompute').checked).toBe(false);
+    expect(form().textContent).toMatch(/From completion: /);
+    expect(form().textContent).toMatch(/Fixed schedule: /);
+    expect(form().textContent).toMatch(/from the next completion/);
+    field('every_n').value = '9';
+    field('recompute').checked = true;
+    $('#detail-body .rule-cancel').click();
+    expect(form().hidden).toBe(true);
+    editRule();
+    expect(field('every_n').value).toBe(String(r.every_n));
+    expect(field('summary').value).toBe(r.summary);
+    expect(field('recompute').checked).toBe(false);
+  });
+
+  test('saving a schedule change with recompute updates the rule, the label and the drawer', async () => {
+    const r = rule();
+    await open(r.name);
+    editRule();
+    field('every_n').value = '3';
+    field('unit').value = 'week';
+    field('recompute').checked = true;
+    await save();
+    expect($('#toast').className).not.toBe('error');
+    expect($('#toast').textContent).toBe(r.name + ': ' + D.ruleSavedText({ every_n: 3, unit: 'week' }, true));
+    expect(section().textContent).toContain('Every 3 weeks, fixed schedule from ' + r.first_due);
+    expect(card(r.name).querySelector('.badge.repeats').textContent).toBe('↻ every 3 weeks');
+    expect(form().hidden).toBe(true);
+  });
+
+  test('a template change is copied onto the open TODO', async () => {
+    const r = rule();
+    await open(r.name);
+    editRule();
+    field('summary').value = 'A new demo summary';
+    field('priority').value = 'P0';
+    await save();
+    expect(card(r.name).textContent).toContain('A new demo summary');
+    expect(card(r.name).querySelector('.badge.prio').textContent).toBe('P0');
+    expect($('#detail-body .summary').textContent).toBe('A new demo summary');
+  });
+
+  test('an invalid value is shown in the form and nothing is saved', async () => {
+    const r = rule();
+    await open(r.name);
+    editRule();
+    field('every_n').value = '0';
+    await save();
+    expect($('#detail-body .rule-error').hidden).toBe(false);
+    expect($('#detail-body .rule-error').textContent).toMatch(/whole number, 1 or more/);
+    expect(form().hidden).toBe(false);
+    expect(section().textContent).toContain(D.describeSchedule(r));
+  });
+
+  test('Stop repeating asks first; confirming makes the TODO a one-off', async () => {
+    const r = rule();
+    await open(r.name);
+    $('#detail-body .rule-stop').click();
+    const confirmBox = $('#detail-body .rule-confirm');
+    expect(confirmBox.hidden).toBe(false);
+    expect(confirmBox.textContent).toMatch(/for good/);
+    expect(confirmBox.textContent).toMatch(/one-off/);
+    $('#detail-body .rule-stop-cancel').click();
+    expect(confirmBox.hidden).toBe(true);
+    expect(card(r.name).querySelector('.badge.repeats')).not.toBeNull();
+
+    $('#detail-body .rule-stop').click();
+    $('#detail-body .rule-stop-confirm').click();
+    await flush();
+    await flush();
+    expect($('#toast').className).not.toBe('error');
+    expect($('#toast').textContent).toMatch(/stopped repeating/);
+    expect(section()).toBeNull();
+    expect(card(r.name)).not.toBeNull();
+    expect(card(r.name).querySelector('.badge.repeats')).toBeNull();
+  });
+});
+
 describe('signed-in mode (Supabase config present)', () => {
   const CONFIG = { SUPABASE_URL: 'https://x.supabase.co', SUPABASE_PUBLISHABLE_KEY: 'k' };
   let auth;
@@ -449,6 +574,123 @@ describe('signed-in mode (Supabase config present)', () => {
     expect(client.storage.from).toHaveBeenCalledWith('brainy_files');
     expect(createSignedUrl).toHaveBeenCalledWith('todos/demo-4/photo.jpg', 3600);
     expect($('#detail-body a.collateral-file-link').getAttribute('href')).toBe('https://signed.example/photo.jpg');
+  });
+
+  describe('the Repeats section', () => {
+    const fixture = require('../../../frontend/browse/todos/fixture');
+    const D = require('../../../frontend/browse/todos/detail');
+    const form = () => $('#detail-body .rule-form');
+    const field = (n) => form().elements.namedItem(n);
+    const submit = async () => { form().dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); await flush(); await flush(); };
+    let r;
+
+    beforeEach(() => {
+      const { createMockClient } = require('../../../frontend/views/trip/mock-client');
+      client = createMockClient(fixture.rows(B.localToday()), fixture.mockOptions(B.localToday()));
+      client.auth = auth;
+      r = fixture.tables(B.localToday()).brainy_recurrences[0];
+    });
+
+    const openSignedIn = async () => {
+      loadPage('#todo=' + r.name, CONFIG);
+      session({ user: { id: 'u' } });
+      await flush();
+      await flush();
+      $('#detail-body .rule-edit').click();
+    };
+
+    test('reads the rule by id with every column the section shows', async () => {
+      await openSignedIn();
+      const read = client.calls.find((c) => c.table === 'brainy_recurrences' && c.columns === D.RULE_DETAIL_COLUMNS);
+      expect(read.filters).toEqual([['eq', 'id', r.id]]);
+    });
+
+    test('save sends only the changed fields and the recompute flag', async () => {
+      await openSignedIn();
+      field('lead_days').value = '3';
+      field('area').value = '';
+      await submit();
+      expect(client.calls.filter((c) => c.op === 'rpc')).toEqual([{
+        table: null, op: 'rpc', fn: 'brainy_update_recurrence',
+        args: { p_name: r.name, p_changes: { lead_days: 3, area: null }, p_recompute_open: false },
+      }]);
+      $('#detail-body .rule-edit').click();
+      field('until').value = '2099-01-01';
+      field('recompute').checked = true;
+      await submit();
+      expect(client.calls.filter((c) => c.op === 'rpc')[1].args)
+        .toEqual({ p_name: r.name, p_changes: { until: '2099-01-01' }, p_recompute_open: true });
+    });
+
+    test('after a save the board and the drawer are re-fetched', async () => {
+      await openSignedIn();
+      const before = client.calls.filter((c) => c.table === 'brainy_todos' && c.op === 'select').length;
+      field('category').value = 'demo-other';
+      await submit();
+      const after = client.calls.filter((c) => c.table === 'brainy_todos' && c.op === 'select').length;
+      expect(after).toBeGreaterThan(before);
+      expect(client.calls.filter((c) => c.table === 'brainy_recurrences' && c.columns === D.RULE_DETAIL_COLUMNS)).toHaveLength(2);
+      expect(card(r.name).querySelector('.category').textContent).toBe('demo-other');
+    });
+
+    test('an unchanged form saves nothing', async () => {
+      await openSignedIn();
+      await submit();
+      expect(client.calls.filter((c) => c.op === 'rpc')).toHaveLength(0);
+      expect($('#toast').textContent).toMatch(/Nothing changed/);
+    });
+
+    test('a database error shows its hint in the toast and keeps the form open', async () => {
+      await openSignedIn();
+      field('every_n').value = '2';
+      client.failNext = { message: 'new row violates check constraint "x".', hint: 'Check the field name.' };
+      await submit();
+      expect($('#toast').className).toBe('error');
+      expect($('#toast').textContent).toBe('Rule not saved: new row violates check constraint "x". Check the field name.');
+      expect(form().hidden).toBe(false);
+      expect(field('every_n').value).toBe('2');
+    });
+
+    test('stop asks for confirmation, then updates only that rule\'s status', async () => {
+      await openSignedIn();
+      $('#detail-body .rule-stop').click();
+      expect(client.calls.filter((c) => c.op === 'update')).toHaveLength(0);
+      $('#detail-body .rule-stop-confirm').click();
+      await flush();
+      await flush();
+      const upd = client.calls.filter((c) => c.op === 'update');
+      expect(upd).toHaveLength(1);
+      expect(upd[0].table).toBe('brainy_recurrences');
+      expect(upd[0].values).toEqual({ status: 'stopped' });
+      expect(upd[0].filters).toEqual([['eq', 'id', r.id]]);
+      expect($('#detail-body .rule')).toBeNull();
+    });
+
+    test('a refused stop shows the error and keeps the rule', async () => {
+      await openSignedIn();
+      $('#detail-body .rule-stop').click();
+      client.failNext = { message: 'permission denied for table brainy_recurrences' };
+      $('#detail-body .rule-stop-confirm').click();
+      await flush();
+      expect($('#toast').className).toBe('error');
+      expect($('#toast').textContent).toMatch(/Not stopped: permission denied/);
+      expect($('#detail-body .rule')).not.toBeNull();
+    });
+
+    test('if the rule cannot be read, the drawer still shows the TODO and says so', async () => {
+      const { createMockClient } = require('../../../frontend/views/trip/mock-client');
+      const tables = fixture.tables(B.localToday());
+      delete tables.brainy_recurrences;
+      client = createMockClient(fixture.rows(B.localToday()), { table: 'brainy_todos', tables });
+      client.auth = auth;
+      loadPage('#todo=' + r.name, CONFIG);
+      session({ user: { id: 'u' } });
+      await flush();
+      await flush();
+      expect($('#detail-title').textContent).toBe(r.name);
+      expect($('#detail-body .rule').textContent).toMatch(/Could not load its rule/);
+      expect($('#detail-body .rule-edit')).toBeNull();
+    });
   });
 
   test('sign out ends only this browser session', () => {

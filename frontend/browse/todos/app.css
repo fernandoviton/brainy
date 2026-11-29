@@ -117,8 +117,35 @@ main { padding: 1rem 1.2rem; max-width: 1500px; margin: 0 auto; }
 .plain-notes { white-space: pre-wrap; font: inherit; margin: 0; }
 .ref-link { color: var(--accent); }
 
+/* Repeats section in the drawer (a recurring TODO's rule) */
+.rule { background: var(--card); border: 1px solid var(--line); border-left: 4px solid #8cc2a0; border-radius: var(--radius); padding: .7rem .9rem; margin: 0 0 1rem; box-shadow: var(--shadow); }
+.rule-head { display: flex; align-items: center; gap: .5rem; margin-bottom: .45rem; }
+.rule-head h3 { font-size: 1rem; }
+.badge.rule-status { background: #dcefe3; color: #1f5a36; }
+.badge.rule-status.stopped { background: #eee; color: #777; }
+.rule-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .25rem .9rem; margin: 0 0 .6rem; font-size: .88rem; }
+.rule-facts dt { color: var(--muted); }
+.rule-facts dd { margin: 0; word-break: break-word; }
+.rule-template { white-space: pre-wrap; font: .84rem/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; margin: 0; background: rgba(107, 93, 79, .06); border-radius: 6px; padding: .35rem .55rem; }
+.rule-actions { display: flex; flex-wrap: wrap; gap: .4rem; }
+button.danger { background: var(--red); border-color: var(--red); color: #fff; }
+.rule-confirm { margin-top: .6rem; padding: .6rem .75rem; border: 1px solid #e2b4b4; background: #fbeeee; border-radius: 8px; font-size: .9rem; }
+.rule-confirm p { margin: 0 0 .5rem; }
+.rule-confirm[hidden], .rule-form[hidden], .rule-error[hidden] { display: none; }
+.rule-form { margin-top: .7rem; display: flex; flex-direction: column; gap: .6rem; }
+.rule-form fieldset { border: 1px solid var(--line); border-radius: 8px; padding: .5rem .7rem .7rem; margin: 0; display: flex; flex-direction: column; gap: .5rem; min-width: 0; }
+.rule-form legend { font-weight: 600; font-size: .85rem; padding: 0 .3rem; }
+.rule-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr)); gap: .5rem .7rem; }
+.rule-field { display: flex; flex-direction: column; gap: .15rem; min-width: 0; font-size: .85rem; }
+.rule-label { font-weight: 600; }
+.rule-field input, .rule-field select, .rule-field textarea { width: 100%; min-width: 0; }
+.rule-field textarea { font: .85rem/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; border: 1px solid var(--line); border-radius: 7px; padding: .35rem .5rem; resize: vertical; }
+.rule-help { font-size: .78rem; margin: 0; }
+.rule-check { display: grid; grid-template-columns: auto 1fr; gap: .1rem .45rem; align-items: baseline; font-size: .85rem; }
+.rule-check .rule-help { grid-column: 2; }
+.rule-error { margin: 0; font-size: .85rem; }
+
 /* Notes and attachments (from the previous TODOs page) */
-}
 
 .card-notes {
   font-size: 0.88rem;

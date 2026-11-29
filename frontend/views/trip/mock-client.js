@@ -3,14 +3,19 @@
 // (localhost, no config) and the unit tests. Like the real tables, every
 // update bumps `updated_at`.
 //
-//   createMockClient(rows, { table, check })
-//     table   the one table it serves (default 'brainy_knowledge')
-//     check   optional (row) => error message | null, run on each updated row
-//             before it is saved, like a DB check constraint
-//     tables  optional { name: rows } of extra tables to serve (selects only)
+//   createMockClient(rows, { table, check, tables, rpc, triggers })
+//     table     the one table it serves (default 'brainy_knowledge')
+//     check     optional (row) => error message | null, run on each updated row
+//               before it is saved, like a DB check constraint
+//     tables    optional { name: rows } of extra tables to serve
+//     rpc       optional { fn: (args, client) => { data, error } }, served by
+//               client.rpc(fn, args) like Postgres functions
+//     triggers  optional { table: (row, client) => void }, run on each row of
+//               that table after an update, like an after-update trigger
 //
 //   client.rows          the table (mutate it to simulate someone else's edit)
 //   client.calls         every query run: { table, op, columns, filters, values }
+//                        (rpc calls: { table: null, op: 'rpc', fn, args })
 //   client.failNext      set to { message } to make the next query fail
 //   client.beforeUpdate  optional hook run just before an update executes
 (function (root) {
@@ -65,6 +70,8 @@
             Object.keys(q.values).forEach(function (k) { row[k] = q.values[k]; });
             row.updated_at = stamp();
           });
+          var trigger = (options.triggers || {})[name];
+          if (trigger) hits.forEach(function (row) { trigger(row, client); });
         }
         if (q.orderBy) {
           var key = q.orderBy;
@@ -101,6 +108,18 @@
       if (name === table) return query(name, function () { return client.rows; });
       if (Object.prototype.hasOwnProperty.call(extra, name)) return query(name, function () { return extra[name]; });
       throw new Error('mock client: unexpected table ' + name);
+    };
+    client.rpc = function (fn, args) {
+      args = clone(args || {});
+      client.calls.push({ table: null, op: 'rpc', fn: fn, args: args });
+      if (client.failNext) {
+        var error = client.failNext;
+        client.failNext = null;
+        return Promise.resolve({ data: null, error: error });
+      }
+      var handler = (options.rpc || {})[fn];
+      if (!handler) return Promise.resolve({ data: null, error: { message: 'mock client: unknown function ' + fn } });
+      try { return Promise.resolve(handler(args, client)); } catch (e) { return Promise.reject(e); }
     };
     return client;
   }

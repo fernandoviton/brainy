@@ -377,8 +377,19 @@
     });
   }
 
-  // Resolves to { todo, notes, collateral } or null: the loaded board row, a
-  // live TODO outside it, or the newest archive entry with that name.
+  // A live recurring TODO's rule, read fresh (the drawer edits it): { rule }
+  // or { error }, so a rule that can't be read doesn't hide the TODO. Null
+  // for one-offs.
+  function loadRule(t) {
+    if (!t.recurrence_id) return Promise.resolve(null);
+    return Promise.resolve()
+      .then(function () { return rows(db.from('brainy_recurrences').select(D.RULE_DETAIL_COLUMNS).eq('id', t.recurrence_id)); })
+      .then(function (r) { return r[0] ? { rule: r[0] } : { error: 'it was not found' }; },
+        function (e) { return { error: e.message }; });
+  }
+
+  // Resolves to { todo, notes, collateral, rule } or null: the loaded board
+  // row, a live TODO outside it, or the newest archive entry with that name.
   function findTodo(name) {
     var live = todos.filter(function (t) { return t.name === name; })[0];
     var found = live ? Promise.resolve(live)
@@ -388,7 +399,8 @@
         return Promise.all([
           rows(db.from('brainy_todos').select('id, notes').eq('id', t.id)),
           rows(db.from('brainy_todo_collateral').select('id, filename, content_type, text_content, storage_path').eq('todo_id', t.id)),
-        ]).then(function (res) { return { todo: t, notes: (res[0][0] || {}).notes, collateral: res[1] }; });
+          loadRule(t),
+        ]).then(function (res) { return { todo: t, notes: (res[0][0] || {}).notes, collateral: res[1], rule: res[2] }; });
       }
       return rows(db.from('brainy_archive_entries').select(D.ARCHIVE_COLUMNS).eq('todo_name', name)
         .order('completion_date', { ascending: false }).limit(1)).then(function (r) {
@@ -438,6 +450,7 @@
       t.due ? h('span', { class: 'due' }, 'Due ' + t.due) : null,
       t.scheduled_date ? h('span', { class: 'scheduled' }, 'Scheduled ' + t.scheduled_date) : null));
     if (t.summary) body.appendChild(h('p', { class: 'summary' }, t.summary));
+    if (found.rule) body.appendChild(renderRule(t, found.rule));
     var extra = h('div');
     extra.innerHTML = (found.notes ? '<div class="card-notes">' + renderMarkdown(found.notes) + '</div>' : '') +
       D.collateralHtml(found.collateral, renderMarkdown, escapeHtml);
@@ -445,6 +458,193 @@
     if (!found.notes && !(found.collateral && found.collateral.length)) body.appendChild(h('p', { class: 'muted' }, 'No notes.'));
     loadReferenceIndex(db).then(function (index) { linkifyReferences(body, index); });
     if (db.storage) resolveAttachmentLinks(body, db.storage.from('brainy_files'));
+  }
+
+  // ── Repeats section (a live recurring TODO's rule) ───────────────────
+  // Shows the rule, edits it through brainy_update_recurrence (the database
+  // checks everything and copies template fields onto this TODO), and stops
+  // it. After either, the board and the drawer are re-fetched.
+  var UNIT_LABEL = { day: 'day(s)', week: 'week(s)', month: 'month(s)', year: 'year(s)' };
+  var ANCHOR_LABEL = { completion: 'from completion', fixed: 'fixed schedule' };
+
+  function fact(label, value) {
+    return [h('dt', null, label), h('dd', null, value)];
+  }
+
+  function renderRule(t, loaded) {
+    var rule = loaded.rule;
+    var section = h('section', { class: 'rule', 'aria-label': 'Repeats' },
+      h('div', { class: 'rule-head' },
+        h('h3', null, 'Repeats'),
+        rule ? h('span', { class: 'badge rule-status' + (rule.status === 'active' ? '' : ' stopped') },
+          rule.status === 'active' ? 'Active' : 'Stopped' + (rule.stopped_at ? ' ' + rule.stopped_at.substring(0, 10) : '')) : null));
+    if (!rule) {
+      section.appendChild(h('p', { class: 'error' }, 'Could not load its rule: ' + loaded.error));
+      return section;
+    }
+    var none = function () { return h('span', { class: 'muted' }, 'none'); };
+    section.appendChild(h('dl', { class: 'rule-facts' },
+      fact('Schedule', D.describeSchedule(rule)),
+      fact('Shows up', D.describeLead(rule)),
+      fact('Until', rule.until || 'No end date'),
+      fact('Each new one', [rule.priority, rule.category, rule.summary].filter(Boolean).join(' · ')),
+      fact('Area', rule.area || none()),
+      fact('Knowledge', rule.knowledge_path
+        ? h('a', { class: 'rule-knowledge', href: '../knowledge/#knowledge=' + encodeURIComponent(rule.knowledge_path) }, rule.knowledge_path)
+        : none()),
+      fact('Notes template', rule.notes_template ? h('pre', { class: 'rule-template' }, rule.notes_template) : none())));
+    if (rule.status !== 'active') return section;
+
+    var form = ruleForm(t, rule);
+    var confirmBox = stopConfirm(t, rule);
+    section.appendChild(h('div', { class: 'rule-actions' },
+      h('button', { type: 'button', class: 'rule-edit', 'aria-expanded': 'false', onclick: function (e) {
+        form.hidden = !form.hidden;
+        e.target.setAttribute('aria-expanded', String(!form.hidden));
+        confirmBox.hidden = true;
+      } }, 'Edit rule'),
+      h('button', { type: 'button', class: 'rule-stop', onclick: function () {
+        confirmBox.hidden = false;
+        form.hidden = true;
+      } }, 'Stop repeating')));
+    section.appendChild(confirmBox);
+    section.appendChild(form);
+    return section;
+  }
+
+  // Inline confirmation: stopping can't be undone.
+  function stopConfirm(t, rule) {
+    var box = h('div', { class: 'rule-confirm', hidden: true, role: 'alertdialog', 'aria-label': 'Stop repeating' },
+      h('p', null, 'Stop repeating "' + rule.name + '"? The rule stops for good: a stopped rule can\'t be restarted or deleted. ' +
+        'This TODO stays, as a one-off, and finishing it won\'t create another.'));
+    var yes = h('button', { type: 'button', class: 'rule-stop-confirm danger', onclick: function () {
+      yes.disabled = true;
+      stopRule(t, rule).then(function () { yes.disabled = false; });
+    } }, 'Stop for good');
+    box.appendChild(h('div', { class: 'dialog-buttons' },
+      h('button', { type: 'button', class: 'rule-stop-cancel', onclick: function () { box.hidden = true; } }, 'Keep repeating'),
+      yes));
+    return box;
+  }
+
+  function labelled(label, input, help) {
+    return h('label', { class: 'rule-field' },
+      h('span', { class: 'rule-label' }, label), input,
+      help ? h('span', { class: 'rule-help muted' }, help) : null);
+  }
+
+  function ruleForm(t, rule) {
+    var v = D.ruleFormValues(rule);
+    var text = function (name) { return h('input', { type: 'text', name: name, value: v[name], autocomplete: 'off' }); };
+    var number = function (name, min) { return h('input', { type: 'number', name: name, min: min, step: '1', inputmode: 'numeric', value: v[name] }); };
+    var date = function (name) { return h('input', { type: 'date', name: name, value: v[name] }); };
+    var errorEl = h('p', { class: 'rule-error error', hidden: true, role: 'alert' });
+    var saveBtn = h('button', { type: 'submit', class: 'rule-save primary' }, 'Save rule');
+    var form = h('form', { class: 'rule-form', hidden: true, novalidate: true },
+      h('fieldset', null, h('legend', null, 'Schedule'),
+        h('div', { class: 'rule-row' },
+          labelled('Every', number('every_n', '1')),
+          labelled('Unit', h('select', { name: 'unit' }, options(D.UNITS, UNIT_LABEL, v.unit))),
+          labelled('Counted', h('select', { name: 'anchor' }, options(D.ANCHORS, ANCHOR_LABEL, v.anchor)))),
+        h('p', { class: 'rule-help muted' },
+          h('strong', null, 'From completion: '), 'the next one is due that long after you finish this one. ',
+          h('strong', null, 'Fixed schedule: '), 'due on a calendar series counted from the first due date, however early or late you finish.'),
+        h('div', { class: 'rule-row' },
+          labelled('First due', date('first_due'), 'Where a fixed schedule is counted from.'),
+          labelled('Shows up (days before due)', number('lead_days', '0'), 'Until then it waits in Scheduled.'),
+          labelled('Until', date('until'), 'Empty: no end date.')),
+        h('label', { class: 'rule-check' },
+          h('input', { type: 'checkbox', name: 'recompute' }),
+          h('span', null, 'Recompute this TODO\'s due date now'),
+          h('span', { class: 'rule-help muted' },
+            'Otherwise schedule changes apply from the next completion. Recomputing re-derives this TODO\'s due date ' +
+            '(and whether it waits in Scheduled) from its last completion, or the first due date if it was never done.'))),
+      h('fieldset', null, h('legend', null, 'Each new one'),
+        labelled('Summary', text('summary')),
+        h('div', { class: 'rule-row' },
+          labelled('Priority', h('select', { name: 'priority' }, options(C.PRIORITIES, null, v.priority))),
+          labelled('Category', text('category'))),
+        h('div', { class: 'rule-row' },
+          labelled('Area', text('area'), 'Room or zone. Empty clears it.'),
+          labelled('Knowledge path', text('knowledge_path'), 'Empty clears it.')),
+        labelled('Notes template', h('textarea', { name: 'notes_template', rows: '4', value: v.notes_template }),
+          'The notes each new one starts with (this TODO keeps its own).'),
+        h('p', { class: 'rule-help muted' }, 'Summary, priority, category, area and knowledge path are copied onto this TODO when you save.')),
+      errorEl,
+      h('div', { class: 'dialog-buttons' },
+        h('button', { type: 'button', class: 'rule-cancel', onclick: function () {
+          // Not form.reset(): h() sets values as properties, so reset would blank them.
+          D.RULE_FIELDS.forEach(function (f) { form.elements.namedItem(f).value = v[f]; });
+          form.elements.namedItem('recompute').checked = false;
+          errorEl.hidden = true;
+          form.hidden = true;
+        } }, 'Cancel'),
+        saveBtn));
+    form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var values = {};
+      D.RULE_FIELDS.forEach(function (f) { values[f] = form.elements.namedItem(f).value; });
+      var recompute = form.elements.namedItem('recompute').checked;
+      var diff;
+      try { diff = D.ruleChanges(rule, values); } catch (err) {
+        errorEl.textContent = err.message;
+        errorEl.hidden = false;
+        return;
+      }
+      errorEl.hidden = true;
+      if (!Object.keys(diff.changes).length && !recompute) {
+        toast('Nothing changed.');
+        form.hidden = true;
+        return;
+      }
+      saveBtn.disabled = true;
+      saveRule(t, rule, diff.changes, recompute).then(function (err) {
+        saveBtn.disabled = false;
+        if (err) { errorEl.textContent = err; errorEl.hidden = false; }
+      });
+    });
+    return form;
+  }
+
+  // After a rule change the open TODO may differ (summary, due, no rule any
+  // more), so re-fetch the board and redraw the drawer.
+  function refreshAfterRule() {
+    shownTodo = null;
+    return load().then(function () { syncDetail(); });
+  }
+
+  // Resolves to null once saved, else the error text (the form stays open
+  // with the user's edits).
+  function saveRule(t, rule, changes, recompute) {
+    return Promise.resolve()
+      .then(function () {
+        return db.rpc('brainy_update_recurrence', { p_name: rule.name, p_changes: changes, p_recompute_open: recompute });
+      })
+      .then(function (res) {
+        if (res.error) throw res.error;
+        toast(t.name + ': ' + D.ruleSavedText(changes, recompute));
+        return true;
+      })
+      .catch(function (e) {
+        var text = C.errorText(e);
+        toast('Rule not saved: ' + text, true);
+        return text;
+      })
+      .then(function (result) { return result === true ? refreshAfterRule().then(function () { return null; }) : result; });
+  }
+
+  // The database detaches the open TODO, which becomes a one-off.
+  function stopRule(t, rule) {
+    return Promise.resolve()
+      .then(function () { return db.from('brainy_recurrences').update({ status: 'stopped' }).eq('id', rule.id).select('id, status'); })
+      .then(function (res) {
+        if (res.error) throw res.error;
+        if (!res.data || !res.data.length) throw new Error('the rule was not found');
+        toast(t.name + ': stopped repeating; it is a one-off now.');
+        return true;
+      })
+      .catch(function (e) { toast('Not stopped: ' + C.errorText(e), true); return false; })
+      .then(function (ok) { if (ok) return refreshAfterRule(); });
   }
 
   function closeDetailQuiet() {
@@ -490,7 +690,7 @@
       // Mock mode: fake data in memory, reset on reload. Never real data.
       $('mock-banner').hidden = false;
       $('logout-btn').hidden = true;
-      start(MockClient.createMockClient(BoardFixture.rows(), { table: 'brainy_todos', tables: BoardFixture.tables() }));
+      start(MockClient.createMockClient(BoardFixture.rows(), BoardFixture.mockOptions()));
       return;
     }
 

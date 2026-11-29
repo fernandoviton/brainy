@@ -200,4 +200,39 @@ describe('mock client for other tables', () => {
     expect(res.error.message).toBe('n too big');
     expect(client.rows[0].n).toBe(1);
   });
+
+  test('rpc calls a provided function handler, records the call, and honours failNext', async () => {
+    const handler = jest.fn((args, c) => ({ data: { got: args.p_name, rows: c.rows.length }, error: null }));
+    const client = make([{ id: '1' }], { table: 't', rpc: { do_thing: handler } });
+    expect(await client.rpc('do_thing', { p_name: 'x' })).toEqual({ data: { got: 'x', rows: 1 }, error: null });
+    expect(client.calls[0]).toEqual({ table: null, op: 'rpc', fn: 'do_thing', args: { p_name: 'x' } });
+    client.failNext = { message: 'nope', hint: 'try again' };
+    expect(await client.rpc('do_thing', {})).toEqual({ data: null, error: { message: 'nope', hint: 'try again' } });
+    expect(handler).toHaveBeenCalledTimes(1);
+    const unknown = await client.rpc('missing', {});
+    expect(unknown.error.message).toMatch(/missing/);
+  });
+
+  test('rpc arguments are copies, so a handler cannot see later edits by the caller', async () => {
+    let seen;
+    const client = make([], { table: 't', rpc: { f: (args) => { seen = args; return { data: null, error: null }; } } });
+    const args = { p_changes: { a: 1 } };
+    await client.rpc('f', args);
+    args.p_changes.a = 2;
+    expect(seen.p_changes.a).toBe(1);
+  });
+
+  test('a trigger runs on each updated row of its table, like an after-update trigger', async () => {
+    const seen = [];
+    const client = make([{ id: '1', n: 1 }], {
+      table: 't',
+      tables: { other: [{ id: 'o1', on: false }] },
+      triggers: { other: (row, c) => { seen.push(row.id); c.rows[0].n = 99; } },
+    });
+    await client.from('t').update({ n: 2 }).eq('id', '1');
+    expect(seen).toEqual([]);
+    await client.from('other').update({ on: true }).eq('id', 'o1');
+    expect(seen).toEqual(['o1']);
+    expect(client.rows[0].n).toBe(99);
+  });
 });
