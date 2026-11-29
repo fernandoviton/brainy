@@ -38,6 +38,11 @@ function buildExpectedHooks(repoRootForwardSlash) {
         hooks: [
           {
             type: 'command',
+            command: hookCommand(repoRootForwardSlash, 'self_update.js'),
+            timeout: 30,
+          },
+          {
+            type: 'command',
             command: hookCommand(repoRootForwardSlash, 'run_promote_scheduled.js'),
             timeout: 10,
           },

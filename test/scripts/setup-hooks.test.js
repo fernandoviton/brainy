@@ -37,6 +37,7 @@ describe('setup-hooks script', () => {
     const written = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
     expect(written.hooks.Stop[0].hooks[0].command).toBe(hookCommand(REPO_ROOT, 'stop_check.js'));
     expect(written.hooks.SessionStart[0].hooks.map((h) => h.command)).toEqual([
+      hookCommand(REPO_ROOT, 'self_update.js'),
       hookCommand(REPO_ROOT, 'run_promote_scheduled.js'),
       hookCommand(REPO_ROOT, 'run_backup.js'),
       hookCommand(REPO_ROOT, 'agent_digest.js'),

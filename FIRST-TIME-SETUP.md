@@ -30,7 +30,9 @@ node scripts/setup-hooks.js
 ```
 
 This configures the Claude Code hooks in `.claude/hooks/`:
-- **SessionStart:** promote scheduled TODOs and run the throttled backup
+- **SessionStart:** update the checkout to the latest `main` (fast-forward only: a checkout with
+  local changes or unpushed commits is left alone and you get a warning), promote scheduled TODOs,
+  run the throttled backup, and summarize agent reports
 - **Stop:** run integrity checks and flag an expired login
 
 Each hook runs as `node "<absolute path>/.claude/hooks/<hook>.js"`, so the same command works
