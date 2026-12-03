@@ -9,37 +9,8 @@ beforeEach(() => {
   mockSupabase.resetMock();
 });
 
-describe('upsertKnowledge', () => {
-  test('writes summary when provided', async () => {
-    mockSupabase.setMockResult(null);
-    await storage.upsertKnowledge({
-      path: 'home/filter-inventory.md',
-      content: '# filters',
-      topic: 'filter inventory',
-      summary: 'HVAC filter sizes by room',
-    });
-
-    const chain = mockSupabase.supabase.from.mock.results[0].value;
-    const row = chain.upsert.mock.calls[0][0];
-    expect(row.summary).toBe('HVAC filter sizes by room');
-    expect(row.topic).toBe('filter inventory');
-    expect(row.content).toBe('# filters');
-    expect(row.path).toBe('home/filter-inventory.md');
-    expect(row).not.toHaveProperty('format');
-  });
-
-  test('writes summary: null when not provided', async () => {
-    mockSupabase.setMockResult(null);
-    await storage.upsertKnowledge({
-      path: 'notes.md',
-      content: 'body',
-    });
-
-    const chain = mockSupabase.supabase.from.mock.results[0].value;
-    const row = chain.upsert.mock.calls[0][0];
-    expect(row.summary).toBeNull();
-  });
-});
+// upsertKnowledge (insert vs. update, kept metadata, --if-version) is covered in
+// storage-knowledge-versioning.test.js.
 
 describe('listKnowledge', () => {
   test('returns summary in each row, defaulting empty string; no format', async () => {

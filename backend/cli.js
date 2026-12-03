@@ -37,6 +37,8 @@ extra positional argument the command cannot use (todo update my-task active).`,
 Actions:
   list [--status <status>] [--all]                 List active TODOs (default); --all for all statuses, --status to filter
   get <name>                                       Get full TODO details (notes, collateral)
+  get <name> --out <file>                          Write the TODO's notes to a file (for editing; send back with
+                                                   update <name> --field notes --file <file>)
   create --name <n> --summary <s> [--status <s>]   Create a new TODO
            [--priority <p>] [--category <c>]
            [--due <date>] [--scheduled-date <date>]
@@ -116,9 +118,10 @@ Actions:
 Actions:
   list [--prefix <path>]       List knowledge entries, optionally filtered by path prefix
   get <path>                   Get knowledge content
-  upsert <path> --file <path>  Create or update knowledge from a UTF-8 file (preferred; encoding-safe)
+  get <path> --out <file>      Write the exact body to a file and print its version (for editing)
+  upsert <path> --file <path>  Create or update knowledge from a file (UTF-8; UTF-16 with a BOM is decoded)
   upsert <path> --stdin        Create or update knowledge via stdin (guarded against '?' corruption)
-           [--topic <t>] [--summary <s>]
+           [--topic <t>] [--summary <s>] [--if-version <v>]
   attachment list <path>                      List files attached to an entry
   attachment add <path> <filepath> [--replace] Attach a file (PDF, image, video, ...) to an entry
   attachment remove <path> <filename>          Remove an attachment
@@ -126,7 +129,15 @@ Actions:
 
 upsert REQUIRES exactly one content source (--file or --stdin), and that source must
 carry non-empty content: upsert replaces the whole body, so an empty (or missing)
-content source would blank an existing entry.`,
+content source would blank an existing entry.
+
+On an existing entry, --topic and --summary are only changed when given; leaving
+them out keeps the current values.
+
+To edit an entry: get <path> --out tmp/x.md, edit that file, then
+upsert <path> --file tmp/x.md --if-version <v> (the version get printed). If the
+entry changed since you read it, nothing is written and the command exits 3: read
+it again and redo the edit.`,
 
   job: `Usage: node backend/cli.js job <action> [options]
 
@@ -281,7 +292,7 @@ const RECURRENCE_FIELD_FLAGS = Object.keys(RECURRENCE_FIELDS);
 const FLAG_SPEC = {
   todo: {
     list: { flags: ['status', 'all'], maxPositional: 2, usage: 'todo list [--status <status>] [--all]' },
-    get: { flags: ['name'], maxPositional: 3, usage: 'todo get <name>' },
+    get: { flags: ['name', 'out'], maxPositional: 3, usage: 'todo get <name> [--out <file>]' },
     create: {
       flags: ['name', 'summary', 'status', 'priority', 'category', 'due', 'scheduledDate', 'blockedBy', ...NOTES_FLAGS],
       maxPositional: 2,
@@ -324,11 +335,11 @@ const FLAG_SPEC = {
   },
   knowledge: {
     list: { flags: ['prefix'], maxPositional: 2, usage: 'knowledge list [--prefix <path>]' },
-    get: { flags: ['path'], maxPositional: 3, usage: 'knowledge get <path>' },
+    get: { flags: ['path', 'out'], maxPositional: 3, usage: 'knowledge get <path> [--out <file>]' },
     upsert: {
-      flags: ['path', 'topic', 'summary', 'file', 'stdin'],
+      flags: ['path', 'topic', 'summary', 'file', 'stdin', 'ifVersion'],
       maxPositional: 3,
-      usage: 'knowledge upsert <path> --file <path> | --stdin',
+      usage: 'knowledge upsert <path> --file <path> | --stdin [--if-version <v>]',
     },
     'attachment list': { flags: [], maxPositional: 4, usage: 'knowledge attachment list <path>' },
     'attachment add': { flags: ['replace'], maxPositional: 5, usage: 'knowledge attachment add <path> <filepath> [--replace]' },
@@ -445,6 +456,8 @@ const FLAG_ARITY = {
   field: 'value',
   file: 'value',
   format: 'value',
+  ifVersion: 'value',
+  out: 'value',
   name: 'value',
   path: 'value',
   prefix: 'value',
@@ -475,6 +488,7 @@ const FLAG_ARITY = {
 // Example values quoted back when a flag is missing one.
 const VALUE_HINTS = {
   file: 'tmp/content.md',
+  out: 'tmp/entry.md',
   format: 'json',
   status: 'active',
   priority: 'P1',
@@ -759,6 +773,39 @@ function stripBom(s) {
   return s.charCodeAt(0) === 0xFEFF ? s.slice(1) : s;
 }
 
+// Decode a --file the way Windows tools actually save text. PowerShell 5's
+// Out-File / Set-Content default to UTF-16LE with a BOM (or the ANSI code page),
+// so reading every file as UTF-8 stored mojibake. UTF-16 (either byte order, by
+// BOM) is decoded; UTF-8 has its BOM stripped; anything that is not valid UTF-8
+// is rejected rather than guessed at. Returns { text } or { error }.
+function decodeTextFile(buf) {
+  if (buf.length >= 2 && buf[0] === 0xFF && buf[1] === 0xFE) {
+    return { text: buf.subarray(2).toString('utf16le') };
+  }
+  if (buf.length >= 2 && buf[0] === 0xFE && buf[1] === 0xFF) {
+    const le = Buffer.from(buf.subarray(2));
+    le.swap16();
+    return { text: le.toString('utf16le') };
+  }
+  try {
+    return { text: stripBom(new TextDecoder('utf-8', { fatal: true }).decode(buf)) };
+  } catch {
+    return { error: 'is not valid UTF-8 (it looks like a Windows "ANSI"/code-page file)' };
+  }
+}
+
+// Write a body to --out exactly as stored (no added newline), creating the
+// parent folder, so it can be edited and sent back with --file.
+function writeOutFile(file, content, command) {
+  try {
+    fs.mkdirSync(path.dirname(path.resolve(file)), { recursive: true });
+    fs.writeFileSync(file, content, 'utf8');
+  } catch (err) {
+    console.error(`${command}: could not write --out ${file} — ${err.message}`);
+    process.exit(1);
+  }
+}
+
 // Resolve text content for --stdin / --file inputs. --file is the encoding-safe
 // path (fs read never touches the Windows console code page), so it is trusted as
 // authored. --stdin is guarded: corrupted content is rejected, steering the
@@ -774,8 +821,9 @@ async function readContentInput(args, label, command, clearHint) {
   // so a boolean `true` can never reach fs.readFileSync.
   let content;
   if (typeof args.file === 'string' && args.file !== '') {
+    let buf;
     try {
-      content = stripBom(fs.readFileSync(args.file, 'utf8'));
+      buf = fs.readFileSync(args.file);
     } catch (err) {
       console.error(
         `${command}: --file ${args.file} could not be read — ${err.message}\n` +
@@ -783,6 +831,16 @@ async function readContentInput(args, label, command, clearHint) {
       );
       process.exit(1);
     }
+    const decoded = decodeTextFile(buf);
+    if (decoded.error) {
+      console.error(
+        `${command}: --file ${args.file} ${decoded.error}. Nothing was written.\n` +
+        `Re-save it as UTF-8 (the Write tool does; in PowerShell use ` +
+        `Set-Content -Encoding utf8) and run the command again.`,
+      );
+      process.exit(1);
+    }
+    content = decoded.text;
   } else {
     // readStdin() resolves '' on a TTY, so asking to read a pipe when none is
     // attached would otherwise look like "the user piped in nothing".
@@ -1392,6 +1450,15 @@ async function main() {
         if (!name) { console.error('Usage: todo get <name>'); process.exit(1); }
         const result = await storage.getTodo(name);
         if (!result) { console.error(`TODO '${name}' not found`); process.exit(1); }
+        if (typeof args.out === 'string') {
+          writeOutFile(args.out, result.notes || '', 'todo get');
+          if (format === 'json') { output({ name, file: args.out }, format); return; }
+          console.log(
+            `Wrote the notes of '${name}' to ${args.out}. Edit the file, then:\n` +
+            `  node backend/cli.js todo update ${name} --field notes --file ${args.out}`,
+          );
+          return;
+        }
         output(result, format);
       } else if (action === 'create') {
         if (!args.name) {
@@ -1635,6 +1702,21 @@ async function main() {
         if (!kPath) { console.error('Usage: knowledge get <path>'); process.exit(1); }
         const result = await storage.getKnowledge(kPath);
         if (!result) { console.error(`Knowledge '${kPath}' not found`); process.exit(1); }
+        if (typeof args.out === 'string') {
+          // The edit round trip: exact body to a file, plus the version to hand
+          // back so a stale write is refused instead of clobbering a newer edit.
+          writeOutFile(args.out, result.content || '', 'knowledge get');
+          if (format === 'json') {
+            output({ path: kPath, file: args.out, version: result.version || null }, format);
+            return;
+          }
+          const guard = result.version ? ` --if-version ${result.version}` : '';
+          console.log(
+            `Wrote '${kPath}' to ${args.out} (version ${result.version || 'unknown'}). Edit the file, then:\n` +
+            `  node backend/cli.js knowledge upsert ${kPath} --file ${args.out}${guard}`,
+          );
+          return;
+        }
         const attachments = ((await storage.listKnowledgeAttachments(kPath)) || []).map((a) => a.filename);
         if (format === 'json') {
           output({ ...result, attachments }, format);
@@ -1647,12 +1729,29 @@ async function main() {
         if (!upsertPath) { console.error('Usage: knowledge upsert <path> --file <path> | --stdin'); process.exit(1); }
         assertKnowledgeContentFlags(args, 'knowledge upsert');
         const content = await readContentInput(args, 'knowledge content', 'knowledge upsert');
-        const result = await storage.upsertKnowledge({
-          path: upsertPath,
-          content,
-          topic: args.topic,
-          summary: args.summary,
-        });
+        let result;
+        try {
+          result = await storage.upsertKnowledge({
+            path: upsertPath,
+            content,
+            topic: args.topic,
+            summary: args.summary,
+            ifVersion: args.ifVersion,
+          });
+        } catch (err) {
+          if (err && err.code === 'VERSION_CONFLICT') {
+            console.error(
+              `knowledge upsert: nothing written. ${err.message}.\n` +
+              (err.currentVersion
+                ? `Someone (or the web page) changed it since you read it. Re-read it with\n` +
+                  `  node backend/cli.js knowledge get ${upsertPath} --out ${args.file || 'tmp/entry.md'}\n` +
+                  `redo your edit on that copy, and upsert again with the new --if-version.`
+                : `It was deleted or moved since you read it. Check with: node backend/cli.js knowledge list`),
+            );
+            process.exit(3);
+          }
+          throw err;
+        }
         await audit(storage, 'upsert', 'knowledge', result.path);
         console.log(`Upserted: ${result.path}`);
       } else if (action === 'attachment') {

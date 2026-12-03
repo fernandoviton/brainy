@@ -89,9 +89,17 @@ Utilities: `check-integrity`, `promote-scheduled`, `backup`, `job`, `scheduler` 
 - `todo archive <name> --summary-text "<t>" [--completion-date <YYYY-MM-DD>]` — an alias for `complete` with `--summary-text` **required** (archiving deletes the TODO and keeps only this summary)
 - `todo upcoming [--days <n> | --from <d> --to <d>] [--category <c>]` — what's due (default: next 30 days, overdue included), plus projected repeats of recurring TODOs
 - `capture list [--all]` · `capture get <id>` · `capture process <id>`
-- `knowledge list [--prefix <path>]` · `knowledge get <path>` · `knowledge upsert <path> --stdin [--summary <s>]`
+- `knowledge list [--prefix <path>]` · `knowledge get <path> [--out <file>]` · `knowledge upsert <path> --file <f> [--summary <s>] [--if-version <v>]`
+- `todo get <name> --out <file>` writes just the notes to a file (send them back with `todo update <name> --field notes --file <file>`)
 
-**`knowledge upsert` requires exactly one content source with non-empty content** — `--file <path>` (preferred) or `--stdin`, on *every* call. It replaces the entry's whole body, so an upsert with no source, an empty file, an unpiped `--stdin`, or both sources at once would blank or silently half-write a live entry; every one of those exits 1 before touching storage. There is no metadata-only edit: to change `--topic`/`--summary`, `knowledge get <path>` first and re-send the full body with it.
+**`knowledge upsert` requires exactly one content source with non-empty content** — `--file <path>` (preferred) or `--stdin`, on *every* call. It replaces the entry's whole body, so an upsert with no source, an empty file, an unpiped `--stdin`, or both sources at once would blank or silently half-write a live entry; every one of those exits 1 before touching storage. There is no metadata-only edit: to change `--topic`/`--summary`, `knowledge get <path>` first and re-send the full body with it. On an existing entry, a `--topic`/`--summary` you leave out keeps its current value.
+
+**Editing an existing entry or TODO notes — always the file round trip, never a script:**
+1. `knowledge get <path> --out tmp/<x>.md` (or `todo get <name> --out tmp/<x>.md`). It writes the exact body and prints the version plus the upsert command to run.
+2. Change `tmp/<x>.md` with the **Edit tool** (exact-match replace; it refuses an ambiguous match).
+3. `knowledge upsert <path> --file tmp/<x>.md --if-version <v>` (or `todo update <name> --field notes --file tmp/<x>.md`), then remove the temp file.
+
+**Never** edit stored text with inline `node -e '...'` or other shell-quoted scripts: prose is full of apostrophes and quotes that break the quoting. `--if-version` makes the write refuse (exit 3, nothing written) if the entry changed since you read it, e.g. from the trip planner page. Re-read it and redo the edit. `--file` reads UTF-8 and decodes UTF-16 files that have a BOM (PowerShell 5's default). Other encodings are rejected.
 
 Run `node backend/cli.js <resource> --help` for anything not listed above.
 

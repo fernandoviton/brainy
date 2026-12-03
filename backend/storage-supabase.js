@@ -277,26 +277,70 @@ async function getKnowledge(knowledgePath) {
     topic: data.topic || '',
     summary: data.summary || '',
     content: data.content || '',
+    // The row's updated_at (bumped by a trigger on every write). Pass it back as
+    // upsertKnowledge's ifVersion to refuse a write if the entry changed since.
+    version: data.updated_at || null,
   };
 }
 
-async function upsertKnowledge({ path: knowledgePath, content, topic, summary }) {
+function versionConflict(knowledgePath, ifVersion, currentVersion) {
+  const err = new Error(
+    currentVersion
+      ? `Knowledge '${knowledgePath}' changed since version ${ifVersion} (now ${currentVersion})`
+      : `Knowledge '${knowledgePath}' no longer exists (expected version ${ifVersion})`,
+  );
+  err.code = 'VERSION_CONFLICT';
+  err.currentVersion = currentVersion;
+  return err;
+}
+
+// Create or replace an entry's body. On an existing entry, topic and summary are
+// only written when given, so re-sending a body no longer wipes the summary.
+// ifVersion (from getKnowledge().version) makes the write conditional: if the
+// row's updated_at has moved on, nothing is written and a VERSION_CONFLICT
+// error is thrown, so a stale copy can't overwrite a newer edit (e.g. from the
+// trip planner page).
+async function upsertKnowledge({ path: knowledgePath, content, topic, summary, ifVersion }) {
   const userId = await getUserId();
 
-  const row = {
-    user_id: userId,
-    path: knowledgePath,
-    content,
-    topic: topic || knowledgePath.split('/').pop().replace(/\.[^.]+$/, ''),
-    summary: summary ?? null,
-  };
-
-  const { error } = await supabase
+  const { data: existing, error: readErr } = await supabase
     .from('brainy_knowledge')
-    .upsert(row, { onConflict: 'user_id,path' });
-  if (error) throw error;
+    .select('id, updated_at')
+    .eq('user_id', userId)
+    .eq('path', knowledgePath)
+    .maybeSingle();
+  if (readErr) throw readErr;
 
-  return { path: knowledgePath, upserted: true };
+  if (!existing) {
+    if (ifVersion) throw versionConflict(knowledgePath, ifVersion, null);
+    const { data, error } = await supabase
+      .from('brainy_knowledge')
+      .insert({
+        user_id: userId,
+        path: knowledgePath,
+        content,
+        topic: topic || knowledgePath.split('/').pop().replace(/\.[^.]+$/, ''),
+        summary: summary ?? null,
+      })
+      .select('updated_at')
+      .single();
+    if (error) throw error;
+    return { path: knowledgePath, upserted: true, created: true, version: data?.updated_at || null };
+  }
+
+  const patch = { content };
+  if (topic !== undefined) patch.topic = topic;
+  if (summary !== undefined) patch.summary = summary;
+  let query = supabase
+    .from('brainy_knowledge')
+    .update(patch)
+    .eq('user_id', userId)
+    .eq('path', knowledgePath);
+  if (ifVersion) query = query.eq('updated_at', ifVersion);
+  const { data, error } = await query.select('updated_at');
+  if (error) throw error;
+  if (!data || !data.length) throw versionConflict(knowledgePath, ifVersion, existing.updated_at);
+  return { path: knowledgePath, upserted: true, created: false, version: data[0].updated_at || null };
 }
 
 // Full-store dump for backups. Bulk-selects every brainy_* table (including the
