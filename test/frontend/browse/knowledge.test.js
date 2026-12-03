@@ -305,3 +305,557 @@ describe('logout', () => {
     expect(mockAuth.signOut).toHaveBeenCalledWith({ scope: 'local' });
   });
 });
+
+// ── Real-DOM harness ─────────────────────────────────────────────
+// The harness above stubs the DOM, so escapeHtml returns '' and nothing can be
+// clicked. The tests below run the same real utils.js + app.js inside jsdom,
+// with the page's own index.html markup and a fake Supabase client that
+// answers each query from a fixture and records what was asked for.
+
+const { JSDOM } = require('jsdom');
+
+const pageBody = /<body>([\s\S]*)<\/body>/
+  .exec(fs.readFileSync(path.join(__dirname, '../../../frontend/browse/knowledge/index.html'), 'utf8'))[1]
+  .replace(/<script[\s\S]*?<\/script>/g, '');
+
+const settle = async () => { for (let i = 0; i < 6; i++) await new Promise((r) => setImmediate(r)); };
+
+// Columns of a table as declared in sql/setup.sql: its `create table` body plus
+// any later `alter table <t> add column if not exists <c>`.
+const setupSql = fs.readFileSync(path.join(__dirname, '../../../sql/setup.sql'), 'utf8');
+function schemaColumns(table) {
+  const m = new RegExp('create table if not exists ' + table + ' \\(([\\s\\S]*?)\\n\\);', 'i').exec(setupSql);
+  if (!m) throw new Error('table not found in setup.sql: ' + table);
+  const columns = m[1].split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l && !/^(constraint|primary key|unique|check|--)/i.test(l))
+    .map((l) => l.split(/\s+/)[0]);
+  const added = new RegExp('alter table\\s+' + table + '\\s+add column if not exists\\s+(\\w+)', 'gi');
+  for (const a of setupSql.matchAll(added)) columns.push(a[1]);
+  return columns;
+}
+
+const selectColumns = (q) => q.select.split(',').map((s) => s.trim());
+
+// fixture: {
+//   rows,                                  the list query's rows
+//   content: { [id]: content },            detail rows; an id missing here returns no row
+//   attachments: { [knowledgeId]: [...] },
+//   refs: { knowledge: [paths], todos: [names] },  what the reference index sees
+//   errors: { list, detail, attachments },  an error object to return (data still sent)
+// }
+function buildFakeClient(fixture) {
+  const queries = [];
+  const signedUrlRequests = [];
+  const buckets = [];
+  const refs = fixture.refs || {};
+
+  function kind(q) {
+    if (q.table === 'brainy_knowledge' && /\bcontent\b/.test(q.select)) return 'detail';
+    if (q.table === 'brainy_knowledge' && /\bsummary\b/.test(q.select)) return 'list';
+    if (q.table === 'brainy_knowledge_attachments') return 'attachments';
+    return 'refs';
+  }
+
+  function respond(q) {
+    const eq = Object.fromEntries(q.eq);
+    switch (kind(q)) {
+      case 'detail':
+        return Object.prototype.hasOwnProperty.call(fixture.content || {}, eq.id)
+          ? [{ id: eq.id, content: fixture.content[eq.id] }]
+          : [];
+      case 'list': return fixture.rows || [];
+      case 'attachments': return (fixture.attachments || {})[eq.knowledge_id] || [];
+      default:
+        if (q.table === 'brainy_knowledge') return (refs.knowledge || []).map((p) => ({ path: p }));
+        if (q.table === 'brainy_todos') return (refs.todos || []).map((n) => ({ name: n }));
+        return [];
+    }
+  }
+
+  return {
+    queries,
+    signedUrlRequests,
+    buckets,
+    kind,
+    client: {
+      auth: {
+        onAuthStateChange(cb) { this._cb = cb; },
+        signInWithOAuth() {},
+        signOut() { return Promise.resolve({}); },
+      },
+      from(table) {
+        const q = { table, select: null, eq: [], order: [], limit: [] };
+        queries.push(q);
+        const chain = {
+          select(cols) { q.select = cols; return chain; },
+          order(...args) { q.order.push(args); return chain; },
+          limit(...args) { q.limit.push(args); return chain; },
+          eq(col, val) { q.eq.push([col, val]); return chain; },
+          then(ok, fail) {
+            const error = (fixture.errors || {})[kind(q)] || null;
+            return Promise.resolve({ data: respond(q), error }).then(ok, fail);
+          },
+        };
+        return chain;
+      },
+      storage: {
+        from(bucket) {
+          buckets.push(bucket);
+          return {
+            createSignedUrl(storagePath) {
+              signedUrlRequests.push(storagePath);
+              return new Promise(() => {}); // keep the placeholder in place
+            },
+          };
+        },
+      },
+    },
+  };
+}
+
+const openWindows = [];
+afterEach(() => {
+  while (openWindows.length) openWindows.pop().close();
+});
+
+// opts: { hash, marked, DOMPurify, signedOut } — signedOut skips the initial sign-in.
+async function loadPage(fixture, opts) {
+  opts = opts || {};
+  const dom = new JSDOM('<!DOCTYPE html><html><body>' + pageBody + '</body></html>', {
+    url: 'https://example.com/browse/knowledge/' + (opts.hash || ''),
+    runScripts: 'outside-only',
+  });
+  const win = dom.window;
+  openWindows.push(win);
+  const fake = buildFakeClient(fixture);
+  win.CONFIG = { SUPABASE_URL: 'https://test.supabase.co', SUPABASE_PUBLISHABLE_KEY: 'test-key' };
+  win.supabase = { createClient: () => fake.client };
+  if (opts.marked) win.marked = opts.marked;
+  if (opts.DOMPurify) win.DOMPurify = opts.DOMPurify;
+  win.eval(utilsCode);
+  win.eval(appCode);
+  const auth = async (session) => { fake.client.auth._cb(session ? 'SIGNED_IN' : 'SIGNED_OUT', session); await settle(); };
+  if (!opts.signedOut) await auth({ user: { id: 'u' } });
+
+  const doc = win.document;
+  const cardFor = (p) => [...doc.querySelectorAll('#cards .card')].find((c) => c.getAttribute('data-knowledge-path') === p);
+  const search = doc.getElementById('text-search');
+  return {
+    win,
+    doc,
+    fake,
+    auth,
+    cards: () => [...doc.querySelectorAll('#cards .card')],
+    cardFor,
+    queriesOf: (k) => fake.queries.filter((q) => fake.kind(q) === k),
+    search(text) {
+      search.value = text;
+      search.dispatchEvent(new win.Event('input'));
+    },
+    async expand(p) {
+      cardFor(p).querySelector('.card-toggle').click();
+      await settle();
+      return cardFor(p).querySelector('.card-detail');
+    },
+  };
+}
+
+const entry = (id, p, extra) => Object.assign({ id, path: p, topic: null, summary: null, updated_at: '2026-04-01T00:00:00Z' }, extra);
+
+describe('browse knowledge - card rendering (real DOM)', () => {
+  test('a card has an Expand toggle, its path as data-knowledge-path and anchor id, and no format badge', async () => {
+    const page = await loadPage({ rows: [entry('1', 'tools/docker/networking.md')] });
+    const card = page.cards()[0];
+    const toggle = card.querySelector('button.card-toggle');
+    expect(toggle).not.toBeNull();
+    expect(toggle.getAttribute('aria-label')).toBe('Expand');
+    expect(card.getAttribute('data-knowledge-path')).toBe('tools/docker/networking.md');
+    expect(card.id).toBe('knowledge=tools/docker/networking.md');
+    expect(card.querySelector('.badge-format')).toBeNull();
+  });
+
+  test('the path renders as a breadcrumb: one segment per part, a separator between parts', async () => {
+    const page = await loadPage({ rows: [entry('1', 'tools/docker/networking.md')] });
+    const crumb = page.cards()[0].querySelector('.card-path');
+    expect([...crumb.querySelectorAll('.path-segment')].map((s) => s.textContent)).toEqual(['tools', 'docker', 'networking.md']);
+    expect([...crumb.querySelectorAll('.path-separator')].map((s) => s.textContent)).toEqual(['/', '/']);
+    expect(crumb.textContent).toBe('tools/docker/networking.md');
+  });
+
+  test('topic and summary show when present, summary truncated to 200 characters', async () => {
+    const longSummary = 'x'.repeat(250);
+    const page = await loadPage({ rows: [entry('1', 'tools/a.md', { topic: 'Docker Networking', summary: longSummary })] });
+    const card = page.cards()[0];
+    expect(card.querySelector('.card-topic').textContent).toBe('Docker Networking');
+    expect(card.querySelector('.card-summary').textContent).toBe('x'.repeat(200) + '…');
+  });
+
+  test('topic and summary are omitted when absent', async () => {
+    const page = await loadPage({ rows: [entry('1', 'tools/a.md')] });
+    const card = page.cards()[0];
+    expect(card.querySelector('.card-topic')).toBeNull();
+    expect(card.querySelector('.card-summary')).toBeNull();
+  });
+
+  test('path, topic and summary are escaped, not parsed as HTML', async () => {
+    const page = await loadPage({
+      rows: [entry('1', 'tools/<img src=x onerror=1>.md', { topic: '<b>bold</b>', summary: '<script>s()</script>' })],
+    });
+    const card = page.cards()[0];
+    expect(card.querySelector('img, b, script')).toBeNull();
+    expect(card.querySelector('.card-topic').textContent).toBe('<b>bold</b>');
+    expect(card.querySelector('.card-summary').textContent).toBe('<script>s()</script>');
+    expect(card.getAttribute('data-knowledge-path')).toBe('tools/<img src=x onerror=1>.md');
+  });
+
+  test('path attributes and breadcrumb are entity-escaped: a literal "&amp;" in a path survives the round trip', async () => {
+    // Unescaped, the parser would decode &amp; in the attribute back to "&".
+    const p = 'tools/a&amp;b.md';
+    const page = await loadPage({ rows: [entry('1', p)] });
+    const card = page.cards()[0];
+    expect(card.getAttribute('data-knowledge-path')).toBe(p);
+    expect(card.id).toBe('knowledge=' + p);
+    expect(card.querySelector('.card-path').textContent).toBe(p);
+  });
+
+  test('no entries shows the empty state', async () => {
+    const page = await loadPage({ rows: [] });
+    expect(page.cards()).toHaveLength(0);
+    expect(page.doc.querySelector('#cards .empty-state').textContent).toBe('No knowledge entries found.');
+  });
+
+  test('a search that matches nothing shows the empty state', async () => {
+    const page = await loadPage({ rows: [entry('1', 'tools/a.md')] });
+    page.search('zzz-no-match');
+    expect(page.cards()).toHaveLength(0);
+    expect(page.doc.querySelector('#cards .empty-state')).not.toBeNull();
+  });
+});
+
+describe('browse knowledge - grouping (real code)', () => {
+  test('groupByTopLevel groups by first path segment, in order of first appearance', async () => {
+    const page = await loadPage({ rows: [] });
+    // Not alphabetical, so a sorted grouping would fail this.
+    // JSON round trip: arrays built in the jsdom window fail toEqual against this realm's arrays.
+    const items = [{ path: 'tools/docker/b.md' }, { path: 'home/a.md' }, { path: 'tools/c.md' }];
+    expect(JSON.parse(JSON.stringify(page.win.groupByTopLevel(items)))).toEqual([
+      { group: 'tools', items: [{ path: 'tools/docker/b.md' }, { path: 'tools/c.md' }] },
+      { group: 'home', items: [{ path: 'home/a.md' }] },
+    ]);
+  });
+
+  test('groupByTopLevel puts single-segment paths in an "Other" group', async () => {
+    const page = await loadPage({ rows: [] });
+    const items = [{ path: 'notes.md' }, { path: 'tools/a.md' }, { path: 'readme.md' }];
+    expect(JSON.parse(JSON.stringify(page.win.groupByTopLevel(items)))).toEqual([
+      { group: 'Other', items: [{ path: 'notes.md' }, { path: 'readme.md' }] },
+      { group: 'tools', items: [{ path: 'tools/a.md' }] },
+    ]);
+  });
+
+  test('groupByTopLevel returns [] for empty or null input', async () => {
+    const page = await loadPage({ rows: [] });
+    expect(page.win.groupByTopLevel([])).toHaveLength(0);
+    expect(page.win.groupByTopLevel(null)).toHaveLength(0);
+  });
+
+  test('the page renders one section-group per top-level folder, with a capitalised heading over its cards', async () => {
+    const page = await loadPage({
+      rows: [
+        entry('1', 'tools/b.md'),
+        entry('2', 'notes.md'),
+        entry('3', 'home/a.md'),
+        entry('4', 'tools/git/c.md'),
+      ],
+    });
+    const groups = [...page.doc.querySelectorAll('#cards > .section-group')];
+    expect(groups.map((g) => g.querySelector('h2.section-heading').textContent)).toEqual(['Tools', 'Other', 'Home']);
+    expect(groups.map((g) => [...g.querySelectorAll('.card')].map((c) => c.getAttribute('data-knowledge-path')))).toEqual([
+      ['tools/b.md', 'tools/git/c.md'],
+      ['notes.md'],
+      ['home/a.md'],
+    ]);
+  });
+
+  test('a section heading shows a folder name containing markup as text', async () => {
+    const page = await loadPage({ rows: [entry('1', '<i>/a.md')] });
+    const heading = page.doc.querySelector('#cards .section-heading');
+    expect(heading.querySelector('i')).toBeNull();
+    expect(heading.textContent).toBe('<i>');
+  });
+});
+
+describe('browse knowledge - expanding a card (real DOM)', () => {
+  test('expanding each card shows that entry\'s own content even when grouping reorders cards (regression: pillowcases showed window-coverings content)', async () => {
+    // Path-sorted, as the query returns them. Grouping moves the single-segment
+    // entries into "Other", so a card's on-screen position no longer matches
+    // its index in this array (the pillowcases card renders where
+    // window-coverings sits in the array).
+    const rows = [
+      entry('fam', 'family.md'),
+      entry('pil', 'home/bedding/pillowcases.md'),
+      entry('win', 'home/window-coverings/window-coverings.md'),
+      entry('rdm', 'README.md'),
+    ];
+    const content = { fam: 'FAMILY CONTENT', pil: 'PILLOWCASES CONTENT', win: 'WINDOW COVERINGS CONTENT', rdm: 'README CONTENT' };
+    const page = await loadPage({ rows, content });
+    expect(page.cards().map((c) => c.getAttribute('data-knowledge-path'))).not.toEqual(rows.map((r) => r.path));
+
+    const detail = await page.expand('home/bedding/pillowcases.md');
+    expect(detail.querySelector('.card-content').textContent).toBe('PILLOWCASES CONTENT');
+
+    for (const r of rows) {
+      const d = r.path === 'home/bedding/pillowcases.md' ? detail : await page.expand(r.path);
+      expect(d.querySelector('.card-content').textContent).toBe(content[r.id]);
+    }
+    const detailIds = page.queriesOf('detail').map((q) => Object.fromEntries(q.eq).id);
+    expect(detailIds).toEqual(['pil', 'fam', 'win', 'rdm']);
+  });
+
+  test('without marked and DOMPurify, content is shown as escaped text', async () => {
+    const raw = '**bold** <script>alert(1)</script><img src=x onerror=alert(2)>';
+    const page = await loadPage({ rows: [entry('1', 'a/b.md')], content: { 1: raw } });
+    const contentEl = (await page.expand('a/b.md')).querySelector('.card-content');
+    expect(contentEl.textContent).toBe(raw);
+    expect(contentEl.querySelector('script, img, strong')).toBeNull();
+  });
+
+  test('with marked but no DOMPurify, content is still escaped rather than rendered unsanitised', async () => {
+    const marked = { parse: jest.fn((t) => '<p>' + t + '</p>') };
+    const page = await loadPage({ rows: [entry('1', 'a/b.md')], content: { 1: '<img src=x>' } }, { marked });
+    const contentEl = (await page.expand('a/b.md')).querySelector('.card-content');
+    expect(contentEl.textContent).toBe('<img src=x>');
+    expect(contentEl.querySelector('img, p')).toBeNull();
+  });
+
+  test('with marked and DOMPurify, content is parsed as markdown and the result sanitised', async () => {
+    const marked = { parse: jest.fn((t) => '<p><strong>' + t + '</strong></p><script>bad()</script>') };
+    const DOMPurify = { sanitize: jest.fn((h) => h.replace(/<script>[\s\S]*?<\/script>/g, '')) };
+    const page = await loadPage({ rows: [entry('1', 'a/b.md')], content: { 1: 'hello' } }, { marked, DOMPurify });
+    const contentEl = (await page.expand('a/b.md')).querySelector('.card-content');
+    expect(marked.parse).toHaveBeenCalledWith('hello');
+    expect(DOMPurify.sanitize).toHaveBeenCalledWith('<p><strong>hello</strong></p><script>bad()</script>');
+    expect(contentEl.innerHTML).toBe('<p><strong>hello</strong></p>');
+  });
+
+  test.each([
+    ['empty content', { 1: '' }],
+    ['null content', { 1: null }],
+    ['no row returned', {}],
+  ])('%s shows "No content."', async (_label, content) => {
+    const page = await loadPage({ rows: [entry('1', 'a/b.md')], content });
+    const detail = await page.expand('a/b.md');
+    expect(detail.querySelector('.card-content')).toBeNull();
+    expect(detail.querySelector('.detail-empty').textContent).toBe('No content.');
+  });
+});
+
+describe('browse knowledge - attachments (real DOM)', () => {
+  test('attachments are queried by the entry\'s knowledge_id', async () => {
+    const page = await loadPage({ rows: [entry('k1', 'a/b.md')], content: { k1: 'x' } });
+    await page.expand('a/b.md');
+    const q = page.queriesOf('attachments');
+    expect(q).toHaveLength(1);
+    expect(q[0].eq).toEqual([['knowledge_id', 'k1']]);
+  });
+
+  test('each attachment renders a placeholder carrying its storage path, which is handed to the bucket for a signed URL', async () => {
+    const page = await loadPage({
+      rows: [entry('k1', 'a/b.md')],
+      content: { k1: 'x' },
+      attachments: {
+        k1: [
+          { id: 'a1', filename: 'doc.pdf', storage_path: 'files/u/doc.pdf' },
+          { id: 'a2', filename: 'img.png', storage_path: 'files/u/img 1 &amp; 2.png' },
+          { id: 'a3', filename: 'orphan.txt', storage_path: null },
+        ],
+      },
+    });
+    const detail = await page.expand('a/b.md');
+    expect(detail.querySelector('.card-content').textContent).toBe('x');
+    const links = [...detail.querySelectorAll('.card-attachments .collateral-box-link [data-storage-path]')];
+    expect(links.map((l) => [l.textContent, l.getAttribute('data-storage-path')])).toEqual([
+      ['doc.pdf', 'files/u/doc.pdf'],
+      ['img.png', 'files/u/img 1 &amp; 2.png'],
+    ]);
+    expect(page.fake.signedUrlRequests).toEqual(['files/u/doc.pdf', 'files/u/img 1 &amp; 2.png']);
+    expect(page.fake.buckets).toEqual(['brainy_files']);
+  });
+
+  test('attachment filenames are escaped, not parsed as HTML', async () => {
+    const page = await loadPage({
+      rows: [entry('k1', 'a/b.md')],
+      content: { k1: 'x' },
+      attachments: { k1: [{ id: 'a1', filename: '<img src=x onerror=alert(1)>.txt', storage_path: 'files/bad.txt' }] },
+    });
+    const detail = await page.expand('a/b.md');
+    const attachments = detail.querySelector('.card-attachments');
+    expect(attachments.querySelector('img')).toBeNull();
+    expect(attachments.querySelector('[data-storage-path]').textContent).toBe('<img src=x onerror=alert(1)>.txt');
+  });
+
+  test('an entry without attachments renders no attachments block', async () => {
+    const page = await loadPage({ rows: [entry('k1', 'a/b.md')], content: { k1: 'x' } });
+    const detail = await page.expand('a/b.md');
+    expect(detail.querySelector('.card-attachments')).toBeNull();
+  });
+});
+
+describe('browse knowledge - queries (real code)', () => {
+  test('schemaColumns reads both create table and later add column statements', () => {
+    expect(schemaColumns('brainy_knowledge_attachments')).toEqual(
+      expect.arrayContaining(['id', 'knowledge_id', 'filename', 'storage_path']));
+    // knowledge_path is added to brainy_todos by an `alter table ... add column`.
+    expect(schemaColumns('brainy_todos')).toEqual(expect.arrayContaining(['name', 'knowledge_path']));
+  });
+
+  test('every query the page makes selects only columns that exist in sql/setup.sql (regression: 400 from content_type)', async () => {
+    const page = await loadPage({
+      rows: [entry('k1', 'a/b.md')],
+      content: { k1: 'x' },
+      attachments: { k1: [{ id: 'a1', filename: 'f.pdf', storage_path: 'files/f.pdf' }] },
+    });
+    await page.expand('a/b.md');
+
+    // Guard against passing vacuously: each kind of query ran and selects what the page reads.
+    const selected = (k) => page.queriesOf(k).flatMap(selectColumns);
+    expect(selected('list')).toEqual(expect.arrayContaining(['id', 'path', 'topic', 'summary', 'updated_at']));
+    expect(selected('detail')).toEqual(expect.arrayContaining(['id', 'content']));
+    expect(selected('attachments')).toEqual(expect.arrayContaining(['filename', 'storage_path']));
+    expect(page.queriesOf('refs').map((q) => q.table).sort())
+      .toEqual(['brainy_archive_entries', 'brainy_knowledge', 'brainy_todos']);
+
+    const bad = page.fake.queries.flatMap((q) =>
+      selectColumns(q).filter((c) => !schemaColumns(q.table).includes(c)).map((c) => q.table + '.' + c));
+    expect(bad).toEqual([]);
+  });
+
+  test('the list query orders by path, capped at KNOWLEDGE_LIMIT', async () => {
+    const page = await loadPage({ rows: [] });
+    const list = page.queriesOf('list');
+    expect(list).toHaveLength(1);
+    expect(list[0].order).toEqual([['path']]);
+    expect(list[0].limit).toEqual([[5000]]);
+  });
+
+  test('a failed list query shows the error instead of cards', async () => {
+    const page = await loadPage({ rows: [entry('1', 'a/b.md')], errors: { list: { message: 'boom' } } });
+    expect(page.cards()).toHaveLength(0);
+    const status = page.doc.getElementById('status-msg');
+    expect(status.textContent).toBe('Failed to load: boom');
+    expect(status.className).toBe('status-error');
+  });
+
+  test('a failed detail query shows "No content." rather than any returned rows', async () => {
+    const page = await loadPage({ rows: [entry('1', 'a/b.md')], content: { 1: 'SHOULD NOT SHOW' }, errors: { detail: { message: 'x' } } });
+    const detail = await page.expand('a/b.md');
+    expect(detail.textContent).not.toContain('SHOULD NOT SHOW');
+    expect(detail.querySelector('.detail-empty').textContent).toBe('No content.');
+  });
+
+  test('a failed attachments query renders no attachments rather than any returned rows', async () => {
+    const page = await loadPage({
+      rows: [entry('1', 'a/b.md')],
+      content: { 1: 'x' },
+      attachments: { 1: [{ id: 'a1', filename: 'leak.pdf', storage_path: 'files/leak.pdf' }] },
+      errors: { attachments: { message: 'x' } },
+    });
+    const detail = await page.expand('a/b.md');
+    expect(detail.querySelector('.card-content').textContent).toBe('x');
+    expect(detail.querySelector('.card-attachments')).toBeNull();
+    expect(page.fake.signedUrlRequests).toEqual([]);
+  });
+});
+
+describe('browse knowledge - page behaviour (real DOM)', () => {
+  test('re-expanding a card after a search re-render uses the cached detail and attachments', async () => {
+    const page = await loadPage({
+      rows: [entry('1', 'a/b.md'), entry('2', 'c/d.md')],
+      content: { 1: 'B CONTENT' },
+      attachments: { 1: [{ id: 'a1', filename: 'f.pdf', storage_path: 'files/f.pdf' }] },
+    });
+    await page.expand('a/b.md');
+    page.search('b.md'); // re-renders the cards, dropping the expanded detail
+    expect(page.cardFor('a/b.md').querySelector('.card-detail')).toBeNull();
+
+    const detail = await page.expand('a/b.md');
+    expect(detail.querySelector('.card-content').textContent).toBe('B CONTENT');
+    expect(detail.querySelector('[data-storage-path]').textContent).toBe('f.pdf');
+    expect(page.queriesOf('detail')).toHaveLength(1);
+    expect(page.queriesOf('attachments')).toHaveLength(1);
+  });
+
+  test('references to known entries in the detail are turned into links', async () => {
+    const page = await loadPage({
+      rows: [entry('1', 'a/b.md')],
+      content: { 1: 'See tools/git/rebase.md for details.' },
+      refs: { knowledge: ['tools/git/rebase.md'] },
+    });
+    const detail = await page.expand('a/b.md');
+    const link = detail.querySelector('.card-content a.ref-link');
+    expect(link).not.toBeNull();
+    expect(link.textContent).toBe('tools/git/rebase.md');
+    expect(link.getAttribute('href')).toBe('../knowledge/#knowledge=tools/git/rebase.md');
+  });
+
+  test('a hash change clears the search, re-renders every card and opens the linked one', async () => {
+    const page = await loadPage({ rows: [entry('1', 'tools/a.md'), entry('2', 'home/b.md')], content: { 2: 'B' } });
+    page.search('tools');
+    expect(page.cards()).toHaveLength(1);
+
+    // The app's own hashchange listener was registered first, so it runs before this one resolves.
+    const changed = new Promise((r) => page.win.addEventListener('hashchange', r, { once: true }));
+    page.win.location.hash = '#knowledge=home/b.md';
+    await changed;
+    await settle();
+
+    expect(page.doc.getElementById('text-search').value).toBe('');
+    expect(page.cards()).toHaveLength(2);
+    const card = page.cardFor('home/b.md');
+    expect(card.classList.contains('card-expanded')).toBe(true);
+    expect(card.querySelector('.card-content').textContent).toBe('B');
+  });
+
+  test('loading knowledge (a new sign-in) clears the search box', async () => {
+    const page = await loadPage({ rows: [entry('1', 'tools/a.md')] });
+    page.search('tools');
+    await page.auth(null);
+    await page.auth({ user: { id: 'someone-else' } });
+    expect(page.queriesOf('list')).toHaveLength(2);
+    expect(page.doc.getElementById('text-search').value).toBe('');
+  });
+
+  test('a different user signing in does not see the previous user\'s cached details', async () => {
+    const fixture = { rows: [entry('1', 'tools/a.md')], content: { 1: 'first user' } };
+    const page = await loadPage(fixture);
+    expect((await page.expand('tools/a.md')).querySelector('.card-content').textContent).toBe('first user');
+
+    fixture.content = { 1: 'second user' };
+    await page.auth(null);
+    await page.auth({ user: { id: 'someone-else' } });
+    expect((await page.expand('tools/a.md')).querySelector('.card-content').textContent).toBe('second user');
+  });
+
+  test('the same user signing out and back in reloads the list', async () => {
+    const page = await loadPage({ rows: [entry('1', 'tools/a.md')] });
+    await page.auth(null);
+    await page.auth({ user: { id: 'u' } });
+    expect(page.queriesOf('list')).toHaveLength(2);
+  });
+
+  test('signing in shows the content section and hides sign-in; signing out reverses it', async () => {
+    const page = await loadPage({ rows: [] }, { signedOut: true });
+    const auth = page.doc.getElementById('auth-section');
+    const content = page.doc.getElementById('content-section');
+    expect(content.style.display).toBe('none');
+
+    await page.auth({ user: { id: 'u' } });
+    expect(content.style.display).toBe('block');
+    expect(auth.style.display).toBe('none');
+
+    await page.auth(null);
+    expect(content.style.display).toBe('none');
+    expect(auth.style.display).toBe('block');
+  });
+});
