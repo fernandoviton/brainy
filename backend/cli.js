@@ -124,27 +124,30 @@ Actions:
            [--vendor <v>] [--asset <a>]             job and purchase need --vendor; purchase --amount
            [--amount <n>] [--reference <r>]         Amount: negative for a refund or credit
            [--notes <t>] [--knowledge-path <p>]     Long findings go in knowledge; link them here
-           [--source todo|email|manual|import]      Where it came from (default manual), with
-           [--source-ref <r>]                        e.g. the Gmail message ID: recorded once per kind
-           [--paid-on <d>] [--paid-amount <n>] [--payment-ref <r>] [--storage-path <p>]
+           [--source email|capture|manual|import]   Where it came from (default manual), with
+           [--source-ref <r>]                        the Gmail message ID or capture id: recorded once
+                                                    per kind (source todo is todo complete's own)
+           [--paid-on <d>] [--paid-amount <n>] [--payment-ref <r>]
   record --file <event.json>                       The same as one JSON object of event fields (kind,
                                                     title, occurred_on, vendor, asset, amount, reference,
                                                     notes, knowledge_path, details, source, source_ref,
-                                                    paid_on, paid_amount, payment_ref, storage_path).
-                                                    Preferred for agents: no free text in the command.
+                                                    paid_on, paid_amount, payment_ref; null = not given).
+                                                    Scheduled jobs use this: no free text in the command.
   list [--kind <k>] [--since <d>] [--until <d>]    Events, newest first (default 50). --vendor/--asset
        [--vendor <name>] [--asset <name>]           match part of the name, case-insensitively
        [--limit <n>]
-  get <id>                                         One event, the TODO it completed and its follow-ups
+  get <id>                                         One event, the TODO it completed and its follow-up
+                                                    TODOs (open and done)
   pay <id> [--paid-on <d>] [--paid-amount <n>]     Record its payment (paid today, for its amount, by
            [--payment-ref <r>]                       default). On a paid event, changes only the given
   pay <id> --clear                                  fields; --clear removes the payment
   delete <id>                                      Delete an event; the archive row and TODOs linked to
-                                                    it lose the link. Events can't be edited (except
-                                                    the payment): delete and record again
+                                                    it lose the link. The CLI edits only the payment
+                                                    (the database also lets a future attach command set
+                                                    the file): to fix anything else, delete and record again
   kinds                                            The kinds of event
 
-<id> is the full id or its first 8 characters (as list prints it).
+<id> is the full id or at least its first 4 characters (list prints 8).
 "todo complete <name> --event-kind <k> --event-title <t> ..." records an event while
 finishing a TODO.`,
 
@@ -333,7 +336,6 @@ const EVENT_RECORD_FLAGS = {
   paidOn: 'paid_on',
   paidAmount: 'paid_amount',
   paymentRef: 'payment_ref',
-  storagePath: 'storage_path',
 };
 const COMPLETION_EVENT_FLAGS = {
   eventKind: 'kind',
@@ -345,9 +347,11 @@ const COMPLETION_EVENT_FLAGS = {
   reference: 'reference',
   eventNotes: 'notes',
 };
+// No storage_path until there is a command that uploads the file: a path that
+// isn't in brainy_files can't be fixed afterwards from the CLI.
 const EVENT_FILE_FIELDS = [
   'kind', 'title', 'occurred_on', 'notes', 'vendor', 'asset', 'knowledge_path', 'amount', 'reference',
-  'paid_on', 'paid_amount', 'payment_ref', 'details', 'storage_path', 'source', 'source_ref',
+  'paid_on', 'paid_amount', 'payment_ref', 'details', 'source', 'source_ref',
 ];
 // A completion's event gets its source from the TODO (source todo, the archive row).
 const COMPLETION_EVENT_FILE_FIELDS = EVENT_FILE_FIELDS.filter((f) => f !== 'source' && f !== 'source_ref');
@@ -554,7 +558,6 @@ const FLAG_ARITY = {
   paidOn: 'value',
   paidAmount: 'value',
   paymentRef: 'value',
-  storagePath: 'value',
   eventKind: 'value',
   eventTitle: 'value',
   eventDate: 'value',
@@ -1352,7 +1355,10 @@ async function handleRecurrence(storage, action, rest, args, format) {
 // Events
 // ---------------------------------------------------------------------------
 
-const EVENT_SOURCES = ['todo', 'email', 'manual', 'import'];
+// 'todo' is set by todo complete only (the database refuses it elsewhere).
+const EVENT_LIST_DEFAULT_LIMIT = 50; // storage.listEvents' default
+const EVENT_SOURCES = ['email', 'capture', 'manual', 'import'];
+const MAX_AMOUNT = 1e10; // amounts stay under 10 billion (the database's rule)
 const AMOUNT_RE = /^-?\d+(\.\d{1,2})?$/;
 
 const flagName = (key) => `--${key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`;
@@ -1369,6 +1375,7 @@ function parseAmount(command, name, value) {
   if (typeof text !== 'string' || !AMOUNT_RE.test(text) || !Number.isFinite(Number(text))) {
     fail(`${command}: ${name} must be a number with at most 2 decimals (e.g. 412.00, or -12.50 for a credit), got "${value}"`);
   }
+  if (Math.abs(Number(text)) >= MAX_AMOUNT) fail(`${command}: ${name} must be under 10 billion, got "${value}"`);
   return Number(text);
 }
 
@@ -1387,11 +1394,19 @@ function assertPastDate(command, name, value) {
 // enforces the same rules, these just fail fast with the flag's name.
 // nameOf(column) is how the user spelled that field (a flag or a JSON key).
 function checkEventFields(fields, command, nameOf) {
+  if (fields.title !== undefined) {
+    fields.title = String(fields.title).trim();
+    if (!fields.title) fail(`${command}: ${nameOf('title')} is blank: say what happened, written for the history.`);
+  }
   for (const col of ['amount', 'paid_amount']) {
     if (fields[col] !== undefined && fields[col] !== null) fields[col] = parseAmount(command, nameOf(col), fields[col]);
   }
   for (const col of ['occurred_on', 'paid_on']) {
     if (fields[col] !== undefined && fields[col] !== null) assertPastDate(command, nameOf(col), fields[col]);
+  }
+  if (fields.source === 'todo') {
+    fail(`${command}: ${nameOf('source')} todo is only for todo complete, which records the event with the ` +
+      'completion (todo complete <name> --event-kind ... --event-title ...).');
   }
   if (fields.source !== undefined && !EVENT_SOURCES.includes(fields.source)) {
     fail(`${command}: ${nameOf('source')} must be one of ${EVENT_SOURCES.join(', ')}, got "${fields.source}"`);
@@ -1402,7 +1417,8 @@ function checkEventFields(fields, command, nameOf) {
   }
   const payment = ['paid_amount', 'payment_ref'].filter((c) => fields[c] !== undefined && fields[c] !== null);
   if (payment.length && !fields.paid_on) {
-    fail(`${command}: ${payment.map(nameOf).join(' and ')} need ${nameOf('paid_on')} (the date it was paid).`);
+    fail(`${command}: ${payment.map(nameOf).join(' and ')} ${payment.length === 1 ? 'needs' : 'need'} ` +
+      `${nameOf('paid_on')} (the date it was paid).`);
   }
   return fields;
 }
@@ -1423,6 +1439,8 @@ async function readEventFile(file, command, flag, allowed) {
   if (unknown.length) {
     fail(`${command}: Unknown event field "${unknown[0]}" in ${flag} (allowed: ${allowed.join(', ')})`);
   }
+  // null means "not given", as a missing key does.
+  for (const key of Object.keys(obj)) if (obj[key] === null) delete obj[key];
   return obj;
 }
 
@@ -1457,8 +1475,10 @@ async function completionEventFromArgs(args, completionDate) {
     nameOf = (col) => col;
   } else if (given.length) {
     if (args.eventKind === undefined) {
-      fail(`${command}: ${given.map(flagName).join(', ')} describe an event and need --event-kind ` +
-        '(and --event-title). See "event help" for when an event is worth recording.');
+      const missing = ['--event-kind', ...(args.eventTitle === undefined ? ['--event-title'] : [])].join(' and ');
+      const one = given.length === 1;
+      fail(`${command}: ${given.map(flagName).join(', ')} ${one ? 'describes' : 'describe'} an event and ` +
+        `${one ? 'needs' : 'need'} ${missing}. See "event help" for when an event is worth recording.`);
     }
     if (args.eventTitle === undefined) {
       fail(`${command}: --event-kind needs --event-title: what happened, written for the history ` +
@@ -1518,6 +1538,7 @@ function printEvent(ev) {
   for (const t of ev.follow_ups || []) {
     console.log(`Follow-up TODO: ${t.name} [${t.status}]${t.due ? ` due ${t.due}` : ''}`);
   }
+  for (const a of ev.completed_follow_ups || []) console.log(`Follow-up TODO: ${a.todo_name} [done ${a.completion_date}]`);
   if (has(ev.notes)) console.log(`\n${ev.notes}`);
 }
 
@@ -1571,6 +1592,10 @@ async function handleEvent(storage, action, rest, args, format) {
     if (format === 'json') { output(events, format); return; }
     if (!events.length) { console.log('No events.'); return; }
     for (const ev of events) console.log(formatEventLine(ev));
+    const limit = filters.limit || EVENT_LIST_DEFAULT_LIMIT;
+    if (events.length >= limit) {
+      console.log(`(Showing the newest ${limit} events: use --limit or --since for more.)`);
+    }
   } else if (action === 'get') {
     needId(FLAG_SPEC.event.get.usage);
     const ev = await storage.getEvent(await resolveEventArg(storage, id));
@@ -1591,6 +1616,9 @@ async function handleEvent(storage, action, rest, args, format) {
     if (!ev) fail(`Event '${id}' not found`);
     let changes;
     if (args.clear) {
+      if (!ev.paid_on && ev.paid_amount == null && ev.payment_ref == null) {
+        fail(`${command}: "${ev.title}" isn't paid: nothing to clear.`);
+      }
       changes = { paid_on: null, paid_amount: null, payment_ref: null };
     } else if (ev.paid_on) {
       // A correction: change only what was given.
@@ -1840,6 +1868,13 @@ async function handleScheduler(storage, action, args, format) {
   }
 }
 
+// PostgREST couldn't find an events function, table or column: the code was
+// pushed before setup.sql was run on the database.
+function isSchemaBehind(err) {
+  if (!err || !['PGRST202', 'PGRST204', 'PGRST205', '42P01', '42703'].includes(err.code)) return false;
+  return /brainy_event|p_event|event_id/.test(`${err.message || ''} ${err.details || ''} ${err.hint || ''}`);
+}
+
 async function main() {
   const { args, positional, rawFlags } = parseArgs(process.argv.slice(2));
   const [resource, action, ...rest] = positional;
@@ -1909,6 +1944,7 @@ async function main() {
           blocked_by: args.blockedBy,
           notes: await readNotesInput(args, 'todo create'),
         };
+        if (args.eventId === '') fail('todo create: --event-id requires a non-empty value (there is no link to clear yet)');
         if (args.eventId) fields.event_id = await resolveEventArg(storage, args.eventId);
         const result = await storage.createTodo(fields);
         await audit(storage, 'create', 'todo', result.name, args.summary);
@@ -2331,6 +2367,10 @@ async function main() {
       process.exit(1);
     }
   } catch (err) {
+    if (isSchemaBehind(err)) {
+      console.error(`Error: Database schema is behind: run sql/setup.sql in the Supabase SQL editor. (${err.message})`);
+      process.exit(1);
+    }
     console.error(`Error: ${err.message}`);
     // Database errors carry a hint (e.g. how to finish a recurring TODO
     // instead of deleting it).

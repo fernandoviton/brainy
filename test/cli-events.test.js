@@ -141,6 +141,23 @@ describe('event record', () => {
     });
   });
 
+  test('trims the title; a negative --amount flag is a credit; null file fields count as not given', async () => {
+    mockStorage.recordEvent.mockResolvedValue(JOB);
+    await runCLI(['event', 'record', '--kind', 'purchase', '--title', '  Refund ', '--vendor', 'Ballard', '--amount', '-12.50']);
+    expect(mockStorage.recordEvent).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'Refund', amount: -12.5 }));
+    const file = tmpFile({ kind: 'job', title: 't', vendor: 'v', source: null, notes: null });
+    const { exitCode } = await runCLI(['event', 'record', '--file', file]);
+    expect(exitCode).toBe(0);
+    expect(mockStorage.recordEvent.mock.calls[1][0]).toEqual({ kind: 'job', title: 't', vendor: 'v', occurred_on: localDate() });
+  });
+
+  test("'capture' is a source (the capture id is the ref)", async () => {
+    mockStorage.recordEvent.mockResolvedValue(JOB);
+    const { exitCode } = await runCLI(['event', 'record', '--kind', 'job', '--title', 't', '--vendor', 'v', '--source', 'capture', '--source-ref', 'cap-1']);
+    expect(exitCode).toBe(0);
+    expect(mockStorage.recordEvent).toHaveBeenCalledWith(expect.objectContaining({ source: 'capture', source_ref: 'cap-1' }));
+  });
+
   test('json output is the stored row', async () => {
     mockStorage.recordEvent.mockResolvedValue(JOB);
     const { output } = await runCLI(['event', 'record', '--kind', 'job', '--title', 't', '--vendor', 'v', '--format', 'json']);
@@ -154,9 +171,14 @@ describe('event record', () => {
     [['--kind', 'job', '--title', 't', '--amount', 'twelve'], /--amount/],
     [['--kind', 'job', '--title', 't', '--date', '2026-13-01'], /--date must be a date/],
     [['--kind', 'job', '--title', 't', '--date', '2999-01-01'], /in the future.*TODO/s],
-    [['--kind', 'job', '--title', 't', '--source', 'fax'], /--source must be one of todo, email, manual, import/],
+    [['--kind', 'job', '--title', 't', '--source', 'fax'], /--source must be one of email, capture, manual, import/],
     [['--kind', 'job', '--title', 't', '--paid-amount', '5'], /--paid-on/],
     [['--kind', 'job', '--title', 't', '--paid-on', '2999-01-01'], /in the future/],
+    [['--kind', 'job', '--title', '   '], /--title is blank/],
+    [['--kind', 'job', '--title', 't', '--amount', '99999999999999'], /--amount must be under 10 billion/],
+    [['--kind', 'job', '--title', 't', '--source', 'todo'], /--source todo is only for todo complete/],
+    [['--kind', 'job', '--title', 't', '--payment-ref', 'chk'], /--payment-ref needs --paid-on/],
+    [['--kind', 'job', '--title', 't', '--storage-path', 'u/x.pdf'], /Unknown or unsupported flag.*--storage-path/],
   ])('refuses %j before any network call', async (flags, message) => {
     const { exitCode, errors } = await runCLI(['event', 'record', ...flags]);
     expect(exitCode).toBe(1);
@@ -178,6 +200,9 @@ describe('event record', () => {
     [JSON.stringify({ kind: 'job', title: 't', colour: 'red' }), /Unknown event field "colour"/],
     [JSON.stringify({ kind: 'job', title: 't', details: [1] }), /details must be a JSON object/],
     [JSON.stringify({ kind: 'job', title: 't', id: 'x' }), /Unknown event field "id"/],
+    [JSON.stringify({ kind: 'job', title: 't', storage_path: 'tmp/invoice.pdf' }), /Unknown event field "storage_path"/],
+    [JSON.stringify({ kind: 'job', title: ' ' }), /title is blank/],
+    [JSON.stringify({ kind: 'job', title: 't', source: 'todo' }), /source todo is only for todo complete/],
   ])('a bad --file is refused: %s', async (content, message) => {
     const { exitCode, errors } = await runCLI(['event', 'record', '--file', tmpFile(content)]);
     expect(exitCode).toBe(1);
@@ -225,6 +250,18 @@ describe('event list', () => {
     ].join('\n'));
   });
 
+  test('says when the limit cut the list short', async () => {
+    mockStorage.listEvents.mockResolvedValue([JOB, JOB]);
+    let res = await runCLI(['event', 'list', '--limit', '2']);
+    expect(res.output).toMatch(/Showing the newest 2 events: use --limit or --since/);
+    mockStorage.listEvents.mockResolvedValue([JOB]);
+    res = await runCLI(['event', 'list', '--limit', '2']);
+    expect(res.output).not.toMatch(/Showing/);
+    mockStorage.listEvents.mockResolvedValue(Array(50).fill(JOB));
+    res = await runCLI(['event', 'list']);
+    expect(res.output).toMatch(/Showing the newest 50 events/);
+  });
+
   test('no filters: storage defaults; empty says so', async () => {
     mockStorage.listEvents.mockResolvedValue([]);
     const { output } = await runCLI(['event', 'list']);
@@ -258,6 +295,7 @@ describe('event get', () => {
       source: 'todo', source_ref: 'arch-1', knowledge_path: 'home/hvac/pumps.md', details: { warranty_years: 3 },
       archive: [{ todo_name: 'fix-pump', completion_date: '2026-11-20' }],
       follow_ups: [{ name: 'pay-invoice-308', status: 'active', due: '2026-12-10' }],
+      completed_follow_ups: [{ todo_name: 'pay-invoice-307', completion_date: '2026-12-02' }],
     });
     const { output, exitCode } = await runCLI(['event', 'get', '0f8e2c1a']);
     expect(exitCode).toBe(0);
@@ -274,6 +312,7 @@ describe('event get', () => {
       'Details: {"warranty_years":3}',
       'Completed TODO: fix-pump (2026-11-20)',
       'Follow-up TODO: pay-invoice-308 [active] due 2026-12-10',
+      'Follow-up TODO: pay-invoice-307 [done 2026-12-02]',
       '',
       'Old CP-22 retired',
     ].join('\n'));
@@ -348,6 +387,16 @@ describe('event pay', () => {
     expect(res.exitCode).toBe(1);
     expect(res.errors).toMatch(/--clear/);
     expect(mockStorage.payEvent).not.toHaveBeenCalled();
+  });
+
+  test('--clear on an unpaid event is an error, with no write and no audit', async () => {
+    process.env.BRAINY_RUN_ID = 'run-1';
+    mockStorage.getEvent.mockResolvedValue({ ...JOB, archive: [], follow_ups: [] });
+    const { exitCode, errors } = await runCLI(['event', 'pay', ID, '--clear']);
+    expect(exitCode).toBe(1);
+    expect(errors).toMatch(/isn't paid: nothing to clear/);
+    expect(mockStorage.payEvent).not.toHaveBeenCalled();
+    expect(mockStorage.recordRunEvent).not.toHaveBeenCalled();
   });
 
   test('validates dates and amounts', async () => {
@@ -459,8 +508,10 @@ describe('todo complete with an event', () => {
   });
 
   test.each([
-    [['--vendor', 'v'], /need --event-kind/],
-    [['--event-title', 't'], /need --event-kind/],
+    [['--vendor', 'v'], /--vendor describes an event and needs --event-kind and --event-title\./],
+    [['--vendor', 'v', '--asset', 'a'], /--vendor, --asset describe an event and need --event-kind and --event-title\./],
+    [['--event-title', 't'], /--event-title describes an event and needs --event-kind\./],
+    [['--event-kind', 'job', '--event-title', ' '], /--event-title is blank/],
     [['--event-kind', 'job'], /--event-kind needs --event-title/],
     [['--event-kind', 'job', '--event-title', 't', '--amount', 'x'], /--amount/],
     [['--event-kind', 'job', '--event-title', 't', '--event-date', '2999-01-01'], /in the future/],
@@ -494,15 +545,35 @@ describe('todo complete with an event', () => {
   });
 });
 
-describe('completion dates default to the local date', () => {
+describe('completion dates default to the local date, not UTC', () => {
+  // 17:30 on Dec 4 in Seattle is already Dec 5 in UTC (the database's current_date).
+  const savedTz = process.env.TZ;
+  beforeEach(() => {
+    process.env.TZ = 'America/Los_Angeles';
+    jest.useFakeTimers({ now: new Date('2026-12-05T01:30:00Z'), doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask', 'setTimeout', 'clearTimeout'] });
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+    if (savedTz === undefined) delete process.env.TZ; else process.env.TZ = savedTz;
+  });
+
   test.each([
-    [['todo', 'complete', 'x'], { completionDate: localDate(), summaryText: undefined, outcome: 'done' }],
-    [['todo', 'skip', 'x'], { completionDate: localDate(), summaryText: undefined, outcome: 'skipped' }],
-    [['todo', 'archive', 'x', '--summary-text', 's'], { completionDate: localDate(), summaryText: 's', outcome: 'done' }],
+    [['todo', 'complete', 'x'], { completionDate: '2026-12-04', summaryText: undefined, outcome: 'done' }],
+    [['todo', 'skip', 'x'], { completionDate: '2026-12-04', summaryText: undefined, outcome: 'skipped' }],
+    [['todo', 'archive', 'x', '--summary-text', 's'], { completionDate: '2026-12-04', summaryText: 's', outcome: 'done' }],
   ])('%j', async (args, options) => {
     mockStorage.completeTodo.mockResolvedValue({ name: 'x', year_month: '2026_12', next: null });
     await runCLI(args);
     expect(mockStorage.completeTodo).toHaveBeenCalledWith('x', options);
+  });
+
+  test('event record is dated the local today, and the local tomorrow is the future', async () => {
+    mockStorage.recordEvent.mockResolvedValue(JOB);
+    await runCLI(['event', 'record', '--kind', 'maintenance', '--title', 't']);
+    expect(mockStorage.recordEvent.mock.calls[0][0].occurred_on).toBe('2026-12-04');
+    const { exitCode, errors } = await runCLI(['event', 'record', '--kind', 'maintenance', '--title', 't', '--date', '2026-12-05']);
+    expect(exitCode).toBe(1);
+    expect(errors).toMatch(/2026-12-05 is in the future/);
   });
 });
 
@@ -522,6 +593,13 @@ describe('todo create / update --event-id', () => {
     expect(mockStorage.updateTodo).toHaveBeenLastCalledWith('x', { event_id: null });
   });
 
+  test('create refuses an empty --event-id (there is no link to clear)', async () => {
+    const { exitCode, errors } = await runCLI(['todo', 'create', '--name', 'x', '--event-id', '']);
+    expect(exitCode).toBe(1);
+    expect(errors).toMatch(/--event-id requires a non-empty value/);
+    expect(mockStorage.createTodo).not.toHaveBeenCalled();
+  });
+
   test('an unknown event is refused', async () => {
     const { exitCode, errors } = await runCLI(['todo', 'update', 'x', '--event-id', 'ffff']);
     expect(exitCode).toBe(1);
@@ -536,5 +614,25 @@ describe('todo create / update --event-id', () => {
     });
     const { output } = await runCLI(['todo', 'get', 'pay-invoice-308']);
     expect(output).toContain(`Follows up on event: 0f8e2c1a (event get 0f8e2c1a)`);
+  });
+});
+
+describe('a database older than this code', () => {
+  test.each([
+    ['PGRST202', 'Could not find the function public.brainy_complete_todo(p_completed_on, p_event, p_name, p_outcome) in the schema cache'],
+    ['PGRST205', "Could not find the table 'public.brainy_events' in the schema cache"],
+    ['PGRST204', "Could not find the 'event_id' column of 'brainy_todos' in the schema cache"],
+  ])('%s says to run sql/setup.sql', async (code, message) => {
+    mockStorage.listEvents.mockRejectedValue(Object.assign(new Error(message), { code }));
+    const { exitCode, errors } = await runCLI(['event', 'list']);
+    expect(exitCode).toBe(1);
+    expect(errors).toMatch(/^Error: Database schema is behind: run sql\/setup\.sql in the Supabase SQL editor\./);
+    expect(errors).toContain(message);
+  });
+
+  test('other schema-cache errors are reported as they are', async () => {
+    mockStorage.listEvents.mockRejectedValue(Object.assign(new Error("Could not find the table 'public.other'"), { code: 'PGRST205' }));
+    const { errors } = await runCLI(['event', 'list']);
+    expect(errors).toBe("Error: Could not find the table 'public.other'");
   });
 });
