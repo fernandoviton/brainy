@@ -289,20 +289,7 @@ const pageBody = /<body>([\s\S]*)<\/body>/
 
 const settle = async () => { for (let i = 0; i < 6; i++) await new Promise((r) => setImmediate(r)); };
 
-// Columns of a table as declared in sql/setup.sql: its `create table` body plus
-// any later `alter table <t> add column if not exists <c>`.
-const setupSql = fs.readFileSync(path.join(__dirname, '../../../sql/setup.sql'), 'utf8');
-function schemaColumns(table) {
-  const m = new RegExp('create table if not exists ' + table + ' \\(([\\s\\S]*?)\\n\\);', 'i').exec(setupSql);
-  if (!m) throw new Error('table not found in setup.sql: ' + table);
-  const columns = m[1].split('\n')
-    .map((l) => l.trim())
-    .filter((l) => l && !/^(constraint|primary key|unique|check|--)/i.test(l))
-    .map((l) => l.split(/\s+/)[0]);
-  const added = new RegExp('alter table\\s+' + table + '\\s+add column if not exists\\s+(\\w+)', 'gi');
-  for (const a of setupSql.matchAll(added)) columns.push(a[1]);
-  return columns;
-}
+const { schemaColumns } = require('../../helpers/schema-columns');
 
 const selectColumns = (q) => q.select.split(',').map((s) => s.trim());
 

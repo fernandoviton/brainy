@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Brainy — History</title>
+  <meta name="theme-color" content="#F7F3ED">
+  <link rel="icon" href="../../icons/icon-192.png">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <div id="mock-banner" hidden>Mock mode: fake demo events, kept in memory only (no Supabase config on localhost).</div>
+
+  <section id="auth-section" hidden>
+    <h1>History</h1>
+    <p>Sign in to see what happened: jobs, purchases, upkeep and more.</p>
+    <button id="login-btn" type="button" class="primary">Sign in with Google</button>
+  </section>
+
+  <div id="app" hidden>
+    <header id="top">
+      <h1>History</h1>
+      <div id="filters">
+        <select id="f-kind" aria-label="Kind filter"><option value="">All kinds</option></select>
+        <input type="search" id="f-vendor" placeholder="Vendor…" autocomplete="off" aria-label="Vendor">
+        <input type="search" id="f-asset" placeholder="Asset…" autocomplete="off" aria-label="Asset">
+        <input type="search" id="f-q" placeholder="Search…" autocomplete="off" aria-label="Search">
+        <label class="since">Since <input type="date" id="f-since" aria-label="Since"></label>
+      </div>
+      <div class="actions">
+        <button id="reload-btn" type="button" title="Reload from Brainy">⟳</button>
+        <button id="logout-btn" type="button">Sign out</button>
+      </div>
+    </header>
+
+    <main>
+      <div id="limit-warning" hidden></div>
+      <section id="pinned" hidden aria-label="Linked event"></section>
+      <ul id="events"></ul>
+      <p id="message" class="muted"></p>
+    </main>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="../../config.local.js"></script>
+  <script src="../../config.js"></script>
+  <script src="../../nav.js"></script>
+  <script src="../../utils.js"></script>
+  <script src="../../views/trip/mock-client.js"></script>
+  <script src="core.js"></script>
+  <script src="fixture.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
