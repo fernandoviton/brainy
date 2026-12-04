@@ -51,6 +51,7 @@ Marks the capture as processed.
 Based on the capture content, suggest:
 - **Knowledge entries** to create/update (use `/capture` logic)
 - **TODOs** to create
+- **Events** to record, when the capture is about something that already happened and is worth looking up later (a receipt, a contractor's invoice, a changed plan). See **What to record as an event** in `CLAUDE.md`: usually there's none, and anything still to do is a TODO.
 
 Present suggestions and let the user decide. Use the CLI to execute approved actions.
 
@@ -67,6 +68,7 @@ When this skill runs as the `capture-processing` scheduled job (the prompt says 
 2. **Check what exists** before creating anything, so you update rather than duplicate: run `todo list --all --format json`, and `knowledge list` for knowledge.
 3. **Route it yourself:**
    - **Knowledge** → `knowledge upsert` (use `/capture` logic for paths and summaries).
+   - **Something that happened and is worth looking up later** (a receipt, an invoice for work done, a changed plan) → `event record --file tmp/event.json` with `"source": "manual"`, following **What to record as an event** in `CLAUDE.md` (search knowledge for the vendor or asset name first). When in doubt, don't record; mention it in the report instead.
    - **Action** → create a TODO, or add to an existing one with `todo update <name> --field notes --append --file tmp/<name>.md` (just the new part). Anything you can't decide goes in a `## Open questions` section of the TODO's notes. Don't guess at priorities or dates you weren't given; leave the defaults and ask in the open questions.
    - **Coding work another agent could do** (a change to a repo, a script, a fix) → create the TODO with a summary that starts with `[agent-ready]`. Its notes get a `## Agent brief`: repo, goal, relevant context from the capture, acceptance criteria, and open questions. The user starts these as coding sessions from chat; don't attempt the code yourself.
    - Write notes and knowledge with the Write tool to `tmp/<name>.md` and pass `--file`. Never use `--stdin`.

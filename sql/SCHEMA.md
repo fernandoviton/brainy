@@ -2,6 +2,8 @@
 
 All tables are prefixed with `brainy_` for safe co-existence in a shared Supabase project.
 Every table has RLS enabled — users can only access their own rows (`auth.uid() = user_id`).
+The one exception is `brainy_event_kinds`, a shared vocabulary with no `user_id`: signed-in
+users can read it, and only `setup.sql` writes it.
 
 ## Entity Relationship Diagram
 
@@ -93,10 +95,31 @@ Every table has RLS enabled — users can only access their own rows (`auth.uid(
 │  summary_text text       │  │  updated_at  timestamptz      │
 │  todo_snapshot    jsonb  │  │                               │
 │  collateral_snapshot jsonb│  └───────────────────────────────┘
-│  created_at   timestamptz│
-│                          │
-│  IDX(user_id, year_month)│
-└──────────────────────────┘
+│  event_id     uuid FK ───────────┐
+│  created_at   timestamptz│       │
+│                          │       │ (brainy_todos.event_id too;
+│  IDX(user_id, year_month)│       │  both on delete set null)
+└──────────────────────────┘       ▼
+┌──────────────────────────┐  ┌───────────────────────────────┐
+│  brainy_event_kinds      │  │        brainy_events          │
+│  (global, read-only)     │  │───────────────────────────────│
+│──────────────────────────│  │ *id            uuid PK        │
+│ *kind        text PK ◀──────│  kind          text FK NN     │
+│  description text NN     │  │  occurred_on   date NN        │
+└──────────────────────────┘  │  title         text NN        │
+                              │  vendor, asset text (names)   │
+                              │  amount, reference            │
+                              │  paid_on, paid_amount,        │
+                              │  payment_ref                  │
+                              │  source {todo,email,manual,   │
+                              │          import}, source_ref  │
+                              │  recurrence_id uuid FK        │
+                              │  notes, knowledge_path,       │
+                              │  details jsonb, storage_path  │
+                              │                               │
+                              │  UQ(user_id, source,          │
+                              │     source_ref, kind)         │
+                              └───────────────────────────────┘
 ```
 
 ### Recurring TODOs
@@ -117,7 +140,9 @@ Every table has RLS enabled — users can only access their own rows (`auth.uid(
 - Template edits (`summary`, `priority`, `category`, `area`, `knowledge_path`) are copied onto the open TODO at once, only the fields that changed. Schedule edits apply from the next completion.
 
 **Functions** (all `security invoker`, so RLS applies; executable by `authenticated` only):
-- `brainy_complete_todo(p_name, p_completed_on date = current_date, p_summary text, p_outcome = 'done')` → jsonb `{name, year_month, outcome, recurrence_id, rule_stopped, next}`. The only archive path, for one-off and recurring TODOs alike. One transaction: snapshot the TODO and its collateral into `brainy_archive_entries`, append to `brainy_archive_summaries`, delete the TODO, and if its rule is active insert the next occurrence. Collateral isn't copied to the next occurrence.
+- `brainy_complete_todo(p_name, p_completed_on date = current_date, p_summary text, p_outcome = 'done', p_event jsonb = null)` → jsonb `{name, year_month, outcome, recurrence_id, rule_stopped, event_id, next}`. The only archive path, for one-off and recurring TODOs alike. One transaction: record the event if `p_event` is given, snapshot the TODO and its collateral into `brainy_archive_entries` (linked to the event), append to `brainy_archive_summaries`, delete the TODO, and if its rule is active insert the next occurrence. Collateral and `event_id` aren't copied to the next occurrence. `current_date` is the server's (UTC on Supabase), so the CLI always passes the local date.
+  - `p_event`: an object of event fields (`kind`, `title`, `occurred_on`, `notes`, `vendor`, `asset`, `knowledge_path`, `amount`, `reference`, `paid_on`, `paid_amount`, `payment_ref`, `details`, `storage_path`; any other key is refused). `occurred_on` defaults to `p_completed_on`; `source` is `todo`, `source_ref` the archive row's id, and `recurrence_id` the TODO's rule. A rule violation rolls the whole completion back. With `p_outcome = 'skipped'` it raises `BRE06`.
+  - Before events it had four arguments. `setup.sql` drops that signature by name before creating this one, since `create or replace` with a new argument list would add an overload and make named calls ambiguous.
   - Next due, `anchor = completion`: `p_completed_on + every_n unit`.
   - Next due, `anchor = fixed`: the first slot `first_due + k * every_n unit` after the finished occurrence's due date, the completion date and today. Finishing early doesn't recreate the same slot, and finishing late creates one TODO, not a backlog. Slots are always counted from `first_due`, so month ends don't drift.
   - Past `until`: no TODO, and the rule is stopped.
@@ -128,6 +153,34 @@ Every table has RLS enabled — users can only access their own rows (`auth.uid(
 - Helpers: `brainy_require_user`, `brainy_recurrence_step`, `brainy_next_fixed_due`, `brainy_recurrence_next_due`, `brainy_set_occurrence_due`, `brainy_insert_occurrence`, `brainy_recompute_open`, `brainy_project_dues`.
 
 **Next due needs no function:** `select due from brainy_todos where recurrence_id = ?` returns exactly one row for an active rule, and it's overdue when `due < current_date`.
+
+### Events
+
+Design and guidance: `docs/structured-storage-design.md`; when to record one: "What to record as an event" in `CLAUDE.md`.
+
+An event is a **completed** thing worth looking up later (a contractor job, a purchase, an account change, ...). Anything still pending is a TODO. Vendors and assets stay knowledge entries: an event names them (`vendor`, `asset` are plain text, the name the knowledge entry uses), it doesn't link to them.
+
+**`brainy_event_kinds`**: `kind` PK (CHK `^[a-z][a-z_]*$`), `description`. Global (no `user_id`), seeded by `setup.sql` (`job`, `purchase`, `maintenance`, `appointment`, `account_change`, `booking`, `research`, `communication`; no catch-all). Adding a kind is a row in that seed; re-running it updates descriptions and never deletes a kind. Signed-in users only `select` it (a `for select to authenticated` policy, and insert/update/delete/truncate revoked).
+
+**`brainy_events`**: one row per completed thing.
+- `kind` FK → `brainy_event_kinds`, `occurred_on` (NN), `title` (NN, not blank), `notes`, `vendor`, `asset`, `knowledge_path` (a detailed write-up), `recurrence_id` FK → `brainy_recurrences` (set when it came from a recurring TODO)
+- `amount` numeric(12,2) (negative for credits and refunds), `reference` (invoice or order #)
+- `paid_on`, `paid_amount`, `payment_ref`: filled in when paid; empty = not paid (chasing it is a TODO). CHK `brainy_event_paid_needs_paid_on`.
+- `details` jsonb (CHK: an object), `source` {todo, email, manual, import} (default manual), `source_ref` (the archive row's id, a Gmail message ID, ...), `storage_path` (e.g. the invoice PDF in `brainy_files`)
+- Partial unique index `(user_id, source, source_ref, kind)` where `source_ref` is not null: nothing is recorded twice from the same source, while one email can still carry, say, a job and a purchase.
+- No index on `vendor`/`asset`: lookups are case-insensitive substring matches over a few hundred rows, which a btree can't serve. `pg_trgm` if it's ever needed.
+
+**On `brainy_todos`**: `event_id` FK → `brainy_events` (on delete set null): the completed event a TODO follows up on (the pay-the-invoice TODO → the job). **On `brainy_archive_entries`**: `event_id` (on delete set null): the event recorded when it was completed. The archive's `todo_snapshot` is unchanged.
+
+**Rules** (`brainy_events_before_write`, before insert or update; each error has a hint):
+- Trims `vendor`, `asset`, `reference`, `knowledge_path`; blank becomes null.
+- `BRE01`: unknown kind (the hint lists the kinds).
+- `BRE02`: `job` and `purchase` need a `vendor`. `BRE03`: `purchase` needs an `amount`.
+- `BRE04`: `occurred_on` (on insert) and `paid_on` can't be in the future. "Future" is after the latest calendar date anywhere on Earth (`brainy_latest_today()`: UTC + 14 h), so a real "today" is never refused, whatever the server's or client's timezone. The CLI checks the exact local date itself.
+- `BRE05`: once recorded, only `paid_on`, `paid_amount`, `payment_ref` and `storage_path` change. A wrong event is deleted and recorded again.
+- `BRE07` (`brainy_guard_event_link`, on `brainy_todos` and `brainy_archive_entries`): `event_id` must be one of the user's own events.
+
+**Recording one while completing a TODO**: `brainy_complete_todo(..., p_event jsonb)` (below). `BRE06`: a skipped occurrence records no event.
 
 ### Scheduler tables
 
@@ -165,6 +218,11 @@ Design: `docs/scheduler-architecture.md`.
 | `auth.users`            | `brainy_recurrences`             | `user_id`      | —         |
 | `brainy_recurrences`    | `brainy_todos`                   | `recurrence_id` (nullable, UQ) | — (rules are never deleted) |
 | `brainy_recurrences`    | `brainy_archive_entries`         | `recurrence_id` (nullable) | — |
+| `auth.users`            | `brainy_events`                  | `user_id`      | —         |
+| `brainy_event_kinds`    | `brainy_events`                  | `kind`         | — (kinds are never deleted) |
+| `brainy_recurrences`    | `brainy_events`                  | `recurrence_id` (nullable) | — |
+| `brainy_events`         | `brainy_todos`                   | `event_id` (nullable) | SET NULL |
+| `brainy_events`         | `brainy_archive_entries`         | `event_id` (nullable) | SET NULL |
 | `brainy_knowledge`      | `brainy_knowledge_attachments`   | `knowledge_id` | CASCADE   |
 | `auth.users`            | `brainy_captures`                | `user_id`      | —         |
 | `auth.users`            | `brainy_capture_media`           | `user_id`      | —         |
@@ -194,6 +252,11 @@ Design: `docs/scheduler-architecture.md`.
 | `brainy_job_runs` | `idx_brainy_job_runs_user_started` | `(user_id, started_at desc)` |
 | `brainy_job_runs` | `idx_brainy_job_runs_running` | `(user_id)` WHERE status='running' |
 | `brainy_archive_entries` | `idx_brainy_archive_entries_user_month` | `(user_id, year_month)` |
+| `brainy_archive_entries` | `idx_brainy_archive_entries_event` | `(event_id)` WHERE event_id IS NOT NULL |
+| `brainy_todos`   | `idx_brainy_todos_event`             | `(event_id)` WHERE event_id IS NOT NULL |
+| `brainy_events`  | `idx_brainy_events_source`           | UNIQUE `(user_id, source, source_ref, kind)` WHERE source_ref IS NOT NULL |
+| `brainy_events`  | `idx_brainy_events_user_occurred`    | `(user_id, occurred_on desc)` |
+| `brainy_events`  | `idx_brainy_events_user_kind`        | `(user_id, kind, occurred_on desc)` |
 
 ## Triggers
 
@@ -201,7 +264,9 @@ All tables with `updated_at` use the `brainy_update_updated_at()` function to au
 
 Recurring TODOs add `brainy_recurrences_before_write`, `brainy_recurrences_after_insert`, `brainy_recurrences_after_update`, `brainy_recurrences_no_delete` and `brainy_todos_guard_recurrence` (see **Recurring TODOs** above).
 
-Behaviour tests: `test/sql-recurrences.test.js` runs `setup.sql` in an in-memory Postgres (PGlite, `test/helpers/pg.js`) with a Supabase-like `auth` schema and API roles.
+Events add `brainy_events_before_write` and `brainy_guard_event_link` (as `brainy_todos_guard_event_link` and `brainy_archive_entries_guard_event_link`); see **Events** above. `brainy_events_before_write` sorts before `brainy_events_updated_at`, and Postgres fires same-event triggers in name order.
+
+Behaviour tests: `test/sql-recurrences.test.js` and `test/sql-events.test.js` run `setup.sql` in an in-memory Postgres (PGlite, `test/helpers/pg.js`) with a Supabase-like `auth` schema and API roles.
 
 ## Storage
 

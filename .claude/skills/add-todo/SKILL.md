@@ -26,6 +26,7 @@ Add a new TODO from freeform text.
    ```
    Add `--due <date>` if a due date was specified.
    Add `--scheduled-date <date>` if status is scheduled.
+   Add `--event-id <id>` if it follows up on something that already happened and was recorded as an event (e.g. "pay Bright Plumbing invoice #308" → the job event; find it with `event list --vendor "Bright Plumbing"`). Something that hasn't happened yet is never an event: it's this TODO.
 
 4. If the TODO needs notes or additional context from the input, update it:
    ```bash
@@ -33,6 +34,10 @@ Add a new TODO from freeform text.
    ```
 
 5. Confirm what was created and suggest next actions (e.g., "Run `/breakdown todo-name` to decompose").
+
+## When the TODO is completed
+
+Finish it with `todo complete <name> --summary-text "<t>"`. If what was done is worth looking up later (a contractor job, a purchase, an account change, ...), record the event in the same call with `--event-kind <k> --event-title "<what happened>"` (plus `--vendor`, `--asset`, `--amount`, ... or `--event-file tmp/event.json`). Most completions record none. See **What to record as an event** in `CLAUDE.md`.
 
 ## Allowed Tools
 Bash, AskUserQuestion

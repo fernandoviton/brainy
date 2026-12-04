@@ -39,7 +39,7 @@ Config is in `.env`.
 
 ### CLI Reference
 
-The resources (**todo**, **capture**, **knowledge**, **recurrence**) support `list` and `get <identifier>`. All commands support `--format json|text` (`text` = the default human output; anything else is rejected).
+The resources (**todo**, **capture**, **knowledge**, **recurrence**, **event**) support `list` and `get <identifier>`. All commands support `--format json|text` (`text` = the default human output; anything else is rejected).
 
 **Arguments are validated — a bad argument is an error, not a no-op.** Each of the following exits **1**, names the offender, and touches no storage:
 - an unknown or misspelled flag (`--priorty`), or one the command doesn't support (`todo delete --priority P1`)
@@ -59,6 +59,7 @@ So a non-zero exit here means *nothing was written* — fix the argument and re-
 |-------------|------------|-----------------------------------------------------|
 | todo        | `<name>`   | create, update, delete, complete, skip, archive, upcoming |
 | recurrence  | `<name>`   | create, update, stop, history                       |
+| event       | `<id>` (or its first 8 chars) | record, pay, delete, kinds           |
 | capture     | `<id>`     | media, process                                      |
 | knowledge   | `<path>`   | search `<text>`, upsert `<path>` --file/--stdin (content required), attachment |
 
@@ -84,7 +85,9 @@ Utilities: `check-integrity`, `promote-scheduled`, `backup`, `job`, `scheduler` 
 - `todo create --name <n> --summary <s> [--status <s>] [--priority <p>] [--due <date>] [--field notes --file <path>]`
 - `todo update <name> [--status <s>] [--priority <p>] [--field notes --file <path>|--stdin|--clear]` — at least one field flag is required
 - `todo update <name> --field notes --append --file <path>` — add a section to the end of the notes without re-sending the existing text (use this whenever you're adding, not rewriting)
-- `todo complete <name> [--date <YYYY-MM-DD>] [--summary-text "<t>"]` — finish a TODO (one-off or recurring): archives it and, if it repeats, creates the next occurrence in the same database transaction
+- `todo complete <name> [--date <YYYY-MM-DD>] [--summary-text "<t>"]` — finish a TODO (one-off or recurring): archives it and, if it repeats, creates the next occurrence in the same database transaction. The date defaults to today on this machine's calendar (complete, skip and archive alike)
+- `todo complete <name> --event-kind <k> --event-title "<t>" [--event-date <d>] [--vendor <v>] [--asset <a>] [--amount <n>] [--reference <r>] [--event-notes "<t>"]`, or `--event-file tmp/event.json` — also record an **event** in the same transaction (only when it's worth recording; see **What to record as an event**). The event date defaults to the completion date; skip and archive take no event
+- `todo create … --event-id <id>` / `todo update <name> --event-id <id>|""` — link a follow-up TODO (e.g. paying the invoice) to the completed event it follows up on
 - `todo skip <name> [--summary-text "<t>"]` — skip this occurrence of a recurring TODO (archived with outcome `skipped`; the next occurrence is created)
 - `todo archive <name> --summary-text "<t>" [--completion-date <YYYY-MM-DD>]` — an alias for `complete` with `--summary-text` **required** (archiving deletes the TODO and keeps only this summary)
 - `todo upcoming [--days <n> | --from <d> --to <d>] [--category <c>]` — what's due (default: next 30 days, overdue included), plus projected repeats of recurring TODOs
@@ -92,6 +95,9 @@ Utilities: `check-integrity`, `promote-scheduled`, `backup`, `job`, `scheduler` 
 - `knowledge list [--prefix <path>]` · `knowledge get <path> [--out <file>]` · `knowledge upsert <path> --file <f> [--summary <s>] [--if-version <v>]`
 - `knowledge search <text> [--prefix <path>] [--limit <n>]` — entries whose path, summary or content contain **every** word of `<text>` (case-insensitive, any order; `"Bright Plumbing"` and `Bright Plumbing` are the same query). Search here before opening entries or creating a new one. Matches are literal (`%`, `_` are not wildcards; a `*` matches any one character). At most 20 words / 500 characters. A word starting with `-` is read as a flag (`-h` prints help), so put it inside a longer quoted string. `--prefix` is a case-sensitive, literal path prefix. `--format json` gives path, topic, summary, updated_at
 - `todo get <name> --out <file>` writes just the notes to a file (send them back with `todo update <name> --field notes --file <file>`)
+- `event record --file tmp/event.json` (one JSON object: `kind`, `title`, `occurred_on`, `vendor`, `asset`, `amount`, `reference`, `notes`, `knowledge_path`, `details`, `source`, `source_ref`, `paid_on`, `paid_amount`, `payment_ref`, `storage_path`), or the same as flags: `event record --kind <k> --title "<t>" [--date <d>] [--vendor <v>] [--asset <a>] [--amount <n>] [--reference <r>] [--source email --source-ref <gmail message id>] …`. The date defaults to today. Agents use `--file`
+- `event list [--kind <k>] [--since <d>] [--until <d>] [--vendor <name>] [--asset <name>] [--limit <n>]` — newest first (default 50); `--vendor`/`--asset` match part of the name, case-insensitively. `event kinds` lists the kinds
+- `event get <id>` (the TODO it completed and its follow-up TODOs) · `event pay <id> [--paid-on <d>] [--paid-amount <n>] [--payment-ref <r>]` (defaults: today, the event's amount) · `event pay <id> --clear` · `event delete <id>`. Events can't be edited except the payment: delete and record again
 
 **`knowledge upsert` requires exactly one content source with non-empty content** — `--file <path>` (preferred) or `--stdin`, on *every* call. It replaces the entry's whole body, so an upsert with no source, an empty file, an unpiped `--stdin`, or both sources at once would blank or silently half-write a live entry; every one of those exits 1 before touching storage. There is no metadata-only edit: to change `--topic`/`--summary`, `knowledge get <path>` first and re-send the full body with it. On an existing entry, a `--topic`/`--summary` you leave out keeps its current value.
 
@@ -171,15 +177,29 @@ Use `node backend/cli.js todo list` to scan TODOs. Use `todo get <name>` for ful
 
 Big trips can have a planning page on Brainy's site: `https://fernandoviton.github.io/brainy/views/trip/#entry=travel/trips/<trip>/planner.md` (behind the usual Google sign-in; the nav's **Trips** link lists every `planner.md`). The page reads and writes the knowledge entry `<trip>/planner.md` (JSON) directly; that entry is the only copy of the data. When working on such a trip, check that entry's unresolved `comments` and `addedBy` options: they're the owner's review notes. Act on them, then mark them resolved. To edit, `knowledge get` it, change the JSON, and upsert the whole entry with `--file` (an open page re-applies its next change on top of yours). Format: `frontend/views/trip/README.md`.
 
+## What to record as an event
+
+An **event** (`brainy_events`, see `sql/SCHEMA.md`) is a completed thing someone would plausibly look up later: *when did we last…, who did…, what did it cost…*. TODOs are open work; events are things that happened. Design: `docs/structured-storage-design.md`.
+
+- **Kinds** (`event kinds`): `job` (a vendor or contractor did work), `purchase` (bought something notable), `maintenance` (upkeep done yourself), `appointment` (attended something scheduled), `account_change` (changed a service, account or plan), `booking` (reserved travel or lodging), `research` (figured something out; findings live in knowledge), `communication` (a contact worth remembering). There's no catch-all: if nothing fits, don't record one.
+- **Record** when it's one of those kinds **and** it's worth looking up later. **Don't record** routine communication, reminders, or anything already captured better as a knowledge entry. A routine TODO ("text Natalie about X") completes into the archive with no event. **When in doubt, don't record.**
+- **Never record something that hasn't happened yet.** That's a TODO (the database refuses future dates). An invoice still to pay is a TODO linked to the job with `--event-id`; once paid, `event pay <id>`.
+- **Name things the way knowledge does.** `vendor` and `asset` are plain names, not links: `knowledge search "<name>"` first and use the entry's spelling (e.g. `contractors/bright-plumbing.md` → "Bright Plumbing"). If there's no entry yet and the vendor or asset matters, create one. `job` and `purchase` need a vendor; `purchase` an amount (negative for refunds and credits).
+- **Write the title for the history**, not the TODO's name: "Replaced crawlspace condensate pump", not "fix-pump".
+- **Detailed findings go in knowledge**, linked with `knowledge_path`; `notes` is short context only.
+- **Free text goes in a file**: write the event with the Write tool to `tmp/event.json` and use `event record --file` / `todo complete --event-file`, never titles or notes inside the command.
+- **From a TODO:** `todo complete <name> --event-kind … --event-title …` records it in the same transaction and links it from the archive. **From email:** `--source email --source-ref <Gmail message ID>`, so it's never recorded twice (unique per kind). Equipment replaced: record the job (and/or purchase) naming the new asset, and update the equipment's knowledge entry.
+
 ## Archiving (on TODO completion)
 
 When a TODO is completed:
 1. **Extract learnings** → update knowledge via CLI and/or `CLAUDE.md`
-2. **Archive** via CLI (for a recurring TODO this also creates its next occurrence):
+2. **Decide whether it's an event** (see **What to record as an event**; usually not). If it is, add `--event-kind`/`--event-title` (or `--event-file`) to the command below.
+3. **Archive** via CLI (for a recurring TODO this also creates its next occurrence):
    ```bash
    node backend/cli.js todo complete <name> --summary-text "<completion summary>" --date <YYYY-MM-DD>
    ```
-3. **Keep everything** — no retention policy, all history preserved
+4. **Keep everything** — no retention policy, all history preserved
 
 ## Naming Conventions
 
