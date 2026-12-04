@@ -30,3 +30,19 @@ test('TODOs links to the board at browse/todos/, and there is no separate Board 
   const todos = [...document.querySelectorAll('#brainy-nav a')].find((a) => a.textContent === 'TODOs');
   expect(todos.getAttribute('href')).toBe('http://localhost/brainy/browse/todos/');
 });
+
+test('History links to browse/history/, right after Knowledge, and is active on that page', () => {
+  window.history.replaceState(null, '', '/brainy/browse/history/');
+  try {
+    loadNav();
+    const links = [...document.querySelectorAll('#brainy-nav a')];
+    const labels = links.map((a) => a.textContent);
+    expect(labels.indexOf('History')).toBe(labels.indexOf('Knowledge') + 1);
+    const history = links.find((a) => a.textContent === 'History');
+    expect(history.getAttribute('href')).toBe('http://localhost/brainy/browse/history/');
+    expect(history.className).toBe('active');
+    expect(links.filter((a) => a.className === 'active')).toHaveLength(1);
+  } finally {
+    window.history.replaceState(null, '', '/brainy/views/trip/');
+  }
+});
