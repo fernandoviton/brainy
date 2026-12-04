@@ -47,53 +47,18 @@ const mockCaptureService = {
 jest.mock('../backend/capture-service', () => mockCaptureService);
 
 const { main, FLAG_SPEC, FLAG_ARITY, GLOBAL_FLAGS } = require('../backend/cli.js');
+const { runCLI: run } = require('./helpers/run-cli');
 
-function runCLI(args) {
-  const origArgv = process.argv;
-  const origExit = process.exit;
-  const origLog = console.log;
-  const origError = console.error;
-
-  const output = [];
-  const errors = [];
-  let exitCode = 0;
-
-  process.argv = ['node', 'backend/cli.js', ...args];
-  console.log = (...a) => output.push(a.join(' '));
-  console.error = (...a) => errors.push(a.join(' '));
-  process.exit = (code) => {
-    exitCode = code;
-    throw new Error(`EXIT_${code}`);
-  };
-
-  return main()
-    .catch(() => {})
-    .then(() => {
-      process.argv = origArgv;
-      process.exit = origExit;
-      console.log = origLog;
-      console.error = origError;
-      return { output: output.join('\n'), errors: errors.join('\n'), exitCode };
-    });
+// opts: the shared harness's options, e.g. { tty: true } for an interactive stdin
+// (readStdin() then resolves '' at once, so --stdin can never hang on a pipe).
+function runCLI(args, opts = {}) {
+  return run(main, args, { join: true, ...opts });
 }
 
 function tmpFile(content) {
   const p = path.join(os.tmpdir(), `brainy-flags-${Date.now()}-${Math.random().toString(36).slice(2)}.md`);
   fs.writeFileSync(p, content);
   return p;
-}
-
-// readStdin() resolves '' immediately when stdin is a TTY. Acceptance tests that
-// legitimately pass --stdin would otherwise block forever waiting on a pipe that
-// Jest never closes.
-async function withTtyStdin(fn) {
-  const orig = process.stdin.isTTY;
-  process.stdin.isTTY = true;
-  try {
-    return await fn();
-  } finally {
-    process.stdin.isTTY = orig;
-  }
 }
 
 // A real (non-TTY) pipe carrying `text`, closed immediately — the honest way to
@@ -380,35 +345,39 @@ describe('notes flag pairing', () => {
 // hard error, raised before any storage call.
 // ---------------------------------------------------------------------------
 describe('knowledge upsert requires a content source', () => {
+  // Exactly this one message: a guard that printed it and then fell through
+  // would add a second one.
+  const CONTENT_REQUIRED = /^knowledge upsert: content is required — pass --file <path> .* or --stdin\./;
+
   test('bare `knowledge upsert <path>` is rejected and calls no storage method', async () => {
-    const { errors, exitCode } = await runCLI(['knowledge', 'upsert', 'a/b.md']);
+    const { errors, exitCode } = await runCLI(['knowledge', 'upsert', 'a/b.md'], { tty: true, join: false });
 
     expect(exitCode).toBe(1);
-    expect(errors).toMatch(/--file/);
-    expect(errors).toMatch(/--stdin/);
+    expect(errors).toEqual([expect.stringMatching(CONTENT_REQUIRED)]);
     expect(mockStorage.upsertKnowledge).not.toHaveBeenCalled();
   });
 
   test('--topic without a content source is rejected and calls no storage method', async () => {
-    const { errors, exitCode } = await runCLI(['knowledge', 'upsert', 'a/b.md', '--topic', 't']);
+    const { errors, exitCode } = await runCLI(['knowledge', 'upsert', 'a/b.md', '--topic', 't'], { tty: true, join: false });
 
     expect(exitCode).toBe(1);
-    expect(errors).toMatch(/--file/);
+    expect(errors).toEqual([expect.stringMatching(CONTENT_REQUIRED)]);
     expect(mockStorage.upsertKnowledge).not.toHaveBeenCalled();
   });
 
   test('--summary without a content source is rejected and calls no storage method', async () => {
-    const { errors, exitCode } = await runCLI(['knowledge', 'upsert', 'a/b.md', '--summary', 's']);
+    const { errors, exitCode } = await runCLI(['knowledge', 'upsert', 'a/b.md', '--summary', 's'], { tty: true, join: false });
 
     expect(exitCode).toBe(1);
-    expect(errors).toMatch(/--file/);
+    expect(errors).toEqual([expect.stringMatching(CONTENT_REQUIRED)]);
     expect(mockStorage.upsertKnowledge).not.toHaveBeenCalled();
   });
 
   test('--path form without a content source is rejected too', async () => {
-    const { exitCode } = await runCLI(['knowledge', 'upsert', '--path', 'a/b.md']);
+    const { exitCode, errors } = await runCLI(['knowledge', 'upsert', '--path', 'a/b.md'], { tty: true, join: false });
 
     expect(exitCode).toBe(1);
+    expect(errors).toEqual([expect.stringMatching(CONTENT_REQUIRED)]);
     expect(mockStorage.upsertKnowledge).not.toHaveBeenCalled();
   });
 
@@ -423,7 +392,7 @@ describe('knowledge upsert requires a content source', () => {
     fs.unlinkSync(p);
   });
 
-  // This used to run under withTtyStdin(), where readStdin() resolves ''
+  // This used to run with a TTY stdin, where readStdin() resolves ''
   // immediately — so it asserted that upsert accepts an EMPTY body, i.e. the
   // exact silent wipe this describe block exists to prevent. Exercise a real
   // pipe and assert the piped body reaches storage.
@@ -441,9 +410,11 @@ describe('knowledge upsert requires a content source', () => {
   // as "empty content" blanks a live entry and reports success; it is a usage
   // error.
   test('--stdin with no pipe attached is rejected instead of writing an empty body', async () => {
-    const { exitCode } = await withTtyStdin(() => runCLI(['knowledge', 'upsert', 'a/b.md', '--stdin']));
+    const { exitCode, errors } = await runCLI(['knowledge', 'upsert', 'a/b.md', '--stdin'], { tty: true, join: false });
 
     expect(exitCode).toBe(1);
+    // Exactly this one error: no fall-through to a later guard.
+    expect(errors).toEqual([expect.stringMatching(/^knowledge upsert: --stdin was given but nothing is piped in\./)]);
     expect(mockStorage.upsertKnowledge).not.toHaveBeenCalled();
   });
 });
@@ -625,6 +596,7 @@ describe('flags that need a value are guarded', () => {
 
     expect(exitCode).toBe(1);
     expect(errors).not.toMatch(TYPE_ERROR);
+    expect(errors).toMatch(/^Invalid flag usage for 'knowledge upsert':\n  - --file requires a non-empty value\n/);
     expect(mockStorage.upsertKnowledge).not.toHaveBeenCalled();
   });
 
@@ -727,8 +699,7 @@ describe('todo update --field notes --clear', () => {
   });
 
   test('--clear together with --stdin is rejected as two content sources', async () => {
-    const { errors, exitCode } = await withTtyStdin(() =>
-      runCLI(['todo', 'update', 'a', '--field', 'notes', '--clear', '--stdin']));
+    const { errors, exitCode } = await runCLI(['todo', 'update', 'a', '--field', 'notes', '--clear', '--stdin'], { tty: true });
 
     expect(exitCode).toBe(1);
     expect(errors).toMatch(/--clear/);
@@ -782,27 +753,28 @@ describe('commands reject invocations that would write nothing useful', () => {
   });
 
   test('todo update with no field flags is rejected instead of a no-op write', async () => {
-    const { output, exitCode } = await runCLI(['todo', 'update', 'a']);
+    const { output, errors, exitCode } = await runCLI(['todo', 'update', 'a']);
 
     expect(exitCode).toBe(1);
+    expect(errors).toMatch(/^Usage: todo update .*\nNothing to update: no field flag was given/);
     expect(output).not.toMatch(/Updated:/);
     expect(mockStorage.updateTodo).not.toHaveBeenCalled();
   });
 
   test('--format alone is not a field flag on todo update', async () => {
-    const { exitCode } = await runCLI(['todo', 'update', 'a', '--format', 'json']);
+    const { exitCode, errors } = await runCLI(['todo', 'update', 'a', '--format', 'json']);
 
     expect(exitCode).toBe(1);
+    expect(errors).toMatch(/^Usage: todo update .*\nNothing to update: no field flag was given/);
     expect(mockStorage.updateTodo).not.toHaveBeenCalled();
   });
 
   test('a missing --file path is attributed to --file, not a bare ENOENT', async () => {
     const missing = path.join(os.tmpdir(), `brainy-absent-${Date.now()}.md`);
-    const { errors, exitCode } = await runCLI(['knowledge', 'upsert', 'a/b.md', '--file', missing]);
+    const { errors, exitCode } = await runCLI(['knowledge', 'upsert', 'a/b.md', '--file', missing], { join: false });
 
     expect(exitCode).toBe(1);
-    expect(errors).toContain('--file');
-    expect(errors).toContain(missing);
+    expect(errors).toEqual([expect.stringContaining(`knowledge upsert: --file ${missing} could not be read`)]);
     expect(mockStorage.upsertKnowledge).not.toHaveBeenCalled();
   });
 });

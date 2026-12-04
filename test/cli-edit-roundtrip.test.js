@@ -21,22 +21,10 @@ jest.mock('../backend/capture-service', () => ({
 }));
 
 const { main } = require('../backend/cli.js');
+const { runCLI: run } = require('./helpers/run-cli');
 
 function runCLI(args) {
-  const saved = { argv: process.argv, exit: process.exit, log: console.log, error: console.error, tty: process.stdin.isTTY };
-  const output = []; const errors = []; let exitCode = 0; let exited = false;
-  process.argv = ['node', 'backend/cli.js', ...args];
-  console.log = (...a) => output.push(a.join(' '));
-  console.error = (...a) => errors.push(a.join(' '));
-  // A real process.exit stops at the first call; this fake throws, so main's
-  // outer catch would call exit(1) again. Keep the first code.
-  process.exit = (code) => { if (!exited) { exited = true; exitCode = code; } throw new Error(`EXIT_${code}`); };
-  process.stdin.isTTY = true;
-  return main().catch(() => {}).then(() => {
-    process.argv = saved.argv; process.exit = saved.exit; console.log = saved.log;
-    console.error = saved.error; process.stdin.isTTY = saved.tty;
-    return { output, errors, exitCode };
-  });
+  return run(main, args, { tty: true });
 }
 
 let dir;
@@ -70,8 +58,9 @@ describe('knowledge get --out', () => {
   });
 
   test('--out without a value is rejected', async () => {
-    const { exitCode } = await runCLI(['knowledge', 'get', 'a.md', '--out']);
+    const { exitCode, errors } = await runCLI(['knowledge', 'get', 'a.md', '--out']);
     expect(exitCode).toBe(1);
+    expect(errors).toEqual([expect.stringMatching(/^Invalid flag usage for 'knowledge get':\n  - --out requires a value/)]);
     expect(mockStorage.getKnowledge).not.toHaveBeenCalled();
   });
 });
@@ -148,7 +137,37 @@ describe('--file encoding', () => {
     fs.writeFileSync(f, Buffer.from([0x43, 0x61, 0x66, 0xe9, 0x20, 0x96, 0x20, 0x6f, 0x6b])); // "Café – ok" in cp1252
     const { exitCode, errors } = await runCLI(['knowledge', 'upsert', 'a.md', '--file', f]);
     expect(exitCode).toBe(1);
-    expect(errors.join('\n')).toMatch(/UTF-8/);
+    expect(errors).toEqual([expect.stringMatching(/^knowledge upsert: --file .* is not valid UTF-8/)]);
     expect(mockStorage.upsertKnowledge).not.toHaveBeenCalled();
+  });
+});
+
+describe('--out that cannot be written', () => {
+  // A path under a regular file: mkdir fails (EEXIST/ENOTDIR) whoever runs the test.
+  const blockedOut = () => {
+    const file = path.join(dir, 'not-a-dir');
+    fs.writeFileSync(file, '');
+    return path.join(file, 'out.md');
+  };
+  const storageCalls = () => Object.keys(mockStorage).filter((k) => mockStorage[k].mock.calls.length);
+
+  test('knowledge get reports it, prints nothing else and writes nothing', async () => {
+    mockStorage.getKnowledge.mockResolvedValue({ path: 'a.md', content: BODY, version: 'v1' });
+    const out = blockedOut();
+    const { exitCode, errors, output } = await runCLI(['knowledge', 'get', 'a.md', '--out', out]);
+    expect(exitCode).toBe(1);
+    expect(errors).toEqual([expect.stringContaining(`knowledge get: could not write --out ${out} — `)]);
+    expect(output).toEqual([]);
+    expect(storageCalls()).toEqual(['getKnowledge']);
+  });
+
+  test('todo get reports it, prints nothing else and writes nothing', async () => {
+    mockStorage.getTodo.mockResolvedValue({ name: 't1', notes: BODY });
+    const out = blockedOut();
+    const { exitCode, errors, output } = await runCLI(['todo', 'get', 't1', '--out', out]);
+    expect(exitCode).toBe(1);
+    expect(errors).toEqual([expect.stringContaining(`todo get: could not write --out ${out} — `)]);
+    expect(output).toEqual([]);
+    expect(storageCalls()).toEqual(['getTodo']);
   });
 });

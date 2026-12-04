@@ -53,34 +53,10 @@ jest.mock('../backend/capture-service', () => ({
 }));
 
 const { main } = require('../backend/cli.js');
+const { runCLI: run } = require('./helpers/run-cli');
 
 function runCLI(args) {
-  const origArgv = process.argv;
-  const origExit = process.exit;
-  const origLog = console.log;
-  const origError = console.error;
-
-  const output = [];
-  const errors = [];
-  let exitCode = 0;
-
-  process.argv = ['node', 'backend/cli.js', ...args];
-  console.log = (...a) => output.push(a.join(' '));
-  console.error = (...a) => errors.push(a.join(' '));
-  process.exit = (code) => {
-    exitCode = code;
-    throw new Error(`EXIT_${code}`);
-  };
-
-  return main()
-    .catch(() => {})
-    .then(() => {
-      process.argv = origArgv;
-      process.exit = origExit;
-      console.log = origLog;
-      console.error = origError;
-      return { output: output.join('\n'), errors: errors.join('\n'), exitCode };
-    });
+  return run(main, args, { join: true });
 }
 
 const tmpFiles = [];
@@ -139,8 +115,9 @@ describe('todo complete', () => {
   });
 
   test('needs a name', async () => {
-    const { exitCode } = await runCLI(['todo', 'complete']);
+    const { exitCode, errors } = await runCLI(['todo', 'complete']);
     expect(exitCode).toBe(1);
+    expect(errors).toBe('Usage: todo complete <name> [--date <YYYY-MM-DD>] [--summary-text "<text>"]');
     expect(mockStorage.completeTodo).not.toHaveBeenCalled();
   });
 
@@ -269,15 +246,16 @@ describe('todo upcoming', () => {
   });
 
   test.each([
-    [['--days', '0']],
-    [['--days', 'ten']],
-    [['--days', '5', '--to', '2027-01-01']],
-    [['--from', '2027-01-01']],
-    [['--from', '2027-02-01', '--to', '2027-01-01']],
-    [['--to', '2027-13-01']],
-  ])('rejects %j without calling storage', async (flags) => {
-    const { exitCode } = await runCLI(['todo', 'upcoming', ...flags]);
+    [['--days', '0'], 'todo upcoming: --days must be a whole number of at least 1, got "0"'],
+    [['--days', 'ten'], 'todo upcoming: --days must be a whole number of at least 1, got "ten"'],
+    [['--days', '5', '--to', '2027-01-01'], 'todo upcoming: use either --days or --from/--to, not both.'],
+    [['--from', '2027-01-01'], 'todo upcoming: --from needs --to (or use --days <n>).'],
+    [['--from', '2027-02-01', '--to', '2027-01-01'], 'todo upcoming: --from 2027-02-01 is after --to 2027-01-01'],
+    [['--to', '2027-13-01'], 'todo upcoming: --to must be a date (YYYY-MM-DD), got "2027-13-01"'],
+  ])('rejects %j without calling storage', async (flags, message) => {
+    const { exitCode, errors } = await runCLI(['todo', 'upcoming', ...flags]);
     expect(exitCode).toBe(1);
+    expect(errors).toBe(message);
     expect(mockStorage.upcoming).not.toHaveBeenCalled();
   });
 });
@@ -375,8 +353,9 @@ describe('recurrence update', () => {
   });
 
   test('nothing to update is an error', async () => {
-    const { exitCode } = await runCLI(['recurrence', 'update', 'boards']);
+    const { exitCode, errors } = await runCLI(['recurrence', 'update', 'boards']);
     expect(exitCode).toBe(1);
+    expect(errors).toMatch(/^Usage: recurrence update .*\nNothing to update: pass at least one rule option/);
     expect(mockStorage.updateRecurrence).not.toHaveBeenCalled();
   });
 
@@ -454,5 +433,16 @@ describe('recurrence help', () => {
     const { output } = await runCLI(['recurrence', 'help']);
     expect(output).toContain('create --name');
     expect(output).toContain('--adopt');
+  });
+});
+
+describe('recurrence error paths', () => {
+  test('an unknown recurrence action is reported, with the recurrence help on stdout', async () => {
+    const { exitCode, errors, output } = await runCLI(['recurrence', 'explode']);
+    expect(exitCode).toBe(1);
+    expect(errors).toBe('Unknown recurrence action: explode\n');
+    expect(output).toMatch(/^Usage: node backend\/cli\.js recurrence /);
+    const called = Object.keys(mockStorage).filter((k) => mockStorage[k].mock.calls.length);
+    expect(called).toEqual([]);
   });
 });

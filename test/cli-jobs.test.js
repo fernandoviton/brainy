@@ -74,37 +74,10 @@ const mockCaptureService = {
 jest.mock('../backend/capture-service', () => mockCaptureService);
 
 const { main } = require('../backend/cli.js');
+const { runCLI: run } = require('./helpers/run-cli');
 
 function runCLI(args) {
-  const origArgv = process.argv;
-  const origExit = process.exit;
-  const origLog = console.log;
-  const origError = console.error;
-
-  const output = [];
-  const errors = [];
-  let exitCode = 0;
-
-  process.argv = ['node', 'backend/cli.js', ...args];
-  console.log = (...a) => output.push(a.join(' '));
-  console.error = (...a) => errors.push(a.join(' '));
-  // A real process.exit stops at the first call; keep that code rather than the
-  // exit(1) from main's catch that the thrown sentinel triggers.
-  let exited = false;
-  process.exit = (code) => {
-    if (!exited) { exitCode = code; exited = true; }
-    throw new Error(`EXIT_${code}`);
-  };
-
-  return main()
-    .catch(() => {})
-    .then(() => {
-      process.argv = origArgv;
-      process.exit = origExit;
-      console.log = origLog;
-      console.error = origError;
-      return { output, errors, exitCode };
-    });
+  return run(main, args);
 }
 
 const JOB = {
@@ -148,7 +121,8 @@ describe('job create', () => {
   test('--prompt and --file together are rejected', async () => {
     const { exitCode, errors } = await runCLI(['job', 'create', '--name', 'x', '--kind', 'agent', '--prompt', 'a', '--file', 'b', '--trigger', 'capacity']);
     expect(exitCode).toBe(1);
-    expect(errors.join('\n')).toMatch(/mutually exclusive/);
+    // Only this error: falling through would read the prompt from --file.
+    expect(errors).toEqual(['job create: --prompt and --file are mutually exclusive — pass exactly one prompt source.']);
     expect(mockStorage.createJob).not.toHaveBeenCalled();
   });
 
@@ -160,14 +134,16 @@ describe('job create', () => {
   });
 
   test('--name is required', async () => {
-    const { exitCode } = await runCLI(['job', 'create', '--kind', 'command']);
+    const { exitCode, errors } = await runCLI(['job', 'create', '--kind', 'command']);
     expect(exitCode).toBe(1);
+    expect(errors).toEqual(['Usage: job create --name <name> --kind command|agent --trigger schedule|capacity [options]']);
     expect(mockStorage.createJob).not.toHaveBeenCalled();
   });
 
   test('--enable is not a create flag (jobs start enabled)', async () => {
-    const { exitCode } = await runCLI(['job', 'create', '--name', 'x', '--enable']);
+    const { exitCode, errors } = await runCLI(['job', 'create', '--name', 'x', '--enable']);
     expect(exitCode).toBe(1);
+    expect(errors).toEqual([expect.stringMatching(/^Unknown or unsupported flag for 'job create': --enable\n/)]);
   });
 });
 
@@ -185,14 +161,16 @@ describe('job update', () => {
   });
 
   test('no field flag -> rejected, no write', async () => {
-    const { exitCode } = await runCLI(['job', 'update', 'nightly-backup']);
+    const { exitCode, errors } = await runCLI(['job', 'update', 'nightly-backup']);
     expect(exitCode).toBe(1);
+    expect(errors).toEqual([expect.stringMatching(/\nNothing to update: pass at least one job option, --enable or --disable/)]);
     expect(mockStorage.updateJob).not.toHaveBeenCalled();
   });
 
   test('--enable and --disable together -> rejected', async () => {
-    const { exitCode } = await runCLI(['job', 'update', 'nightly-backup', '--enable', '--disable']);
+    const { exitCode, errors } = await runCLI(['job', 'update', 'nightly-backup', '--enable', '--disable']);
     expect(exitCode).toBe(1);
+    expect(errors).toEqual(['job update: --enable and --disable are mutually exclusive.']);
     expect(mockStorage.updateJob).not.toHaveBeenCalled();
   });
 });
@@ -215,7 +193,7 @@ describe('job list / get / delete / runs', () => {
     mockStorage.getJob.mockResolvedValue(null);
     const { exitCode, errors } = await runCLI(['job', 'get', 'nope']);
     expect(exitCode).toBe(1);
-    expect(errors.join('\n')).toContain("Job 'nope' not found");
+    expect(errors).toEqual(["Job 'nope' not found"]);
   });
 
   test('get shows the command', async () => {
@@ -276,14 +254,16 @@ describe('job run (on-demand)', () => {
   });
 
   test('no selector -> rejected', async () => {
-    const { exitCode } = await runCLI(['job', 'run']);
+    const { exitCode, errors } = await runCLI(['job', 'run']);
     expect(exitCode).toBe(1);
+    expect(errors).toEqual([expect.stringMatching(/^Usage: job run .*\nSay which jobs to run\.$/)]);
     expect(mockStorage.requestJobRuns).not.toHaveBeenCalled();
   });
 
   test('a name plus --trigger is ambiguous -> rejected', async () => {
-    const { exitCode } = await runCLI(['job', 'run', 'a', '--trigger', 'capacity']);
+    const { exitCode, errors } = await runCLI(['job', 'run', 'a', '--trigger', 'capacity']);
     expect(exitCode).toBe(1);
+    expect(errors).toEqual([expect.stringMatching(/\nPass exactly one of: a job name, --trigger, or --all\.$/)]);
   });
 
   test('an unknown --trigger is rejected, not reported as "nothing matched"', async () => {
@@ -323,8 +303,9 @@ describe('scheduler', () => {
   });
 
   test('unknown scheduler action -> exit 1', async () => {
-    const { exitCode } = await runCLI(['scheduler', 'explode']);
+    const { exitCode, errors } = await runCLI(['scheduler', 'explode']);
     expect(exitCode).toBe(1);
+    expect(errors).toEqual(['Unknown scheduler action: explode\n']);
   });
 });
 
@@ -337,8 +318,9 @@ describe('flag validation covers the new commands', () => {
   });
 
   test('scheduler tick takes no flags', async () => {
-    const { exitCode } = await runCLI(['scheduler', 'tick', '--force']);
+    const { exitCode, errors } = await runCLI(['scheduler', 'tick', '--force']);
     expect(exitCode).toBe(1);
+    expect(errors).toEqual([expect.stringMatching(/^Unknown or unsupported flag for 'scheduler tick': --force\n/)]);
     expect(mockHost.tick).not.toHaveBeenCalled();
   });
 
@@ -479,14 +461,17 @@ describe('audit trail during job runs', () => {
 
   test('job log-event --file with inline flags is ambiguous', async () => {
     process.env.BRAINY_RUN_ID = 'run-9';
-    const { exitCode } = await runCLI(['job', 'log-event', '--file', 'x.json', '--action', 'y']);
+    const { exitCode, errors } = await runCLI(['job', 'log-event', '--file', 'x.json', '--action', 'y']);
     expect(exitCode).toBe(1);
+    expect(errors).toEqual(['job log-event: pass either --file or --action/--type/--target, not both.']);
   });
 
   test('job log-event outside a run is an error', async () => {
     const { exitCode, errors } = await runCLI(['job', 'log-event', '--action', 'x', '--type', 'email', '--target', 't']);
     expect(exitCode).toBe(1);
-    expect(errors.join('\n')).toMatch(/BRAINY_RUN_ID/);
+    expect(errors).toEqual(['job log-event: only valid inside a scheduled job run (BRAINY_RUN_ID is not set).']);
+    // Falling through would record an event with no run id.
+    expect(mockStorage.recordRunEvent).not.toHaveBeenCalled();
   });
 });
 
@@ -505,7 +490,89 @@ describe('job reports', () => {
   });
 
   test('an unparseable --since is rejected', async () => {
-    const { exitCode } = await runCLI(['job', 'reports', '--since', 'yesterday-ish']);
+    const { exitCode, errors } = await runCLI(['job', 'reports', '--since', 'yesterday-ish']);
     expect(exitCode).toBe(1);
+    expect(errors).toEqual(['job reports: --since must be a date/time (e.g. 2026-10-17 or 2026-10-17T08:00:00Z), got "yesterday-ish"']);
+  });
+});
+
+// Every error path: exit 1, exactly its one message, and no storage call it
+// shouldn't make (a fall-through would write or print a second error).
+describe('job and scheduler error paths', () => {
+  // Names of the storage functions this run called.
+  const storageCalls = () => Object.keys(mockStorage).filter((k) => mockStorage[k].mock.calls.length);
+
+  test.each([
+    ['job get', ['job', 'get'], 'Usage: job get <name>'],
+    ['job update', ['job', 'update'], 'Usage: job update <name> --<field> <value> [...]'],
+    ['job delete', ['job', 'delete'], 'Usage: job delete <name>'],
+  ])('%s with no name prints its usage and touches nothing', async (_label, argv, message) => {
+    const { exitCode, errors } = await runCLI(argv);
+    expect(exitCode).toBe(1);
+    expect(errors).toEqual([message]);
+    expect(storageCalls()).toEqual([]);
+  });
+
+  test('an unknown job action is reported, with the job help on stdout', async () => {
+    const { exitCode, errors, output } = await runCLI(['job', 'explode']);
+    expect(exitCode).toBe(1);
+    expect(errors).toEqual(['Unknown job action: explode\n']);
+    expect(output.join('\n')).toMatch(/^Usage: node backend\/cli.js job <action>/);
+    expect(storageCalls()).toEqual([]);
+  });
+
+  test.each([
+    ['job runs', ['job', 'runs', '--limit', '0'], 'job runs: --limit must be a positive whole number (got "0")'],
+    ['job reports', ['job', 'reports', '--limit', 'ten'], 'job reports: --limit must be a positive whole number (got "ten")'],
+  ])('%s rejects a bad --limit before reading', async (_label, argv, message) => {
+    const { exitCode, errors } = await runCLI(argv);
+    expect(exitCode).toBe(1);
+    expect(errors).toEqual([message]);
+    expect(storageCalls()).toEqual([]);
+  });
+
+  describe('job log-event', () => {
+    let dir;
+    beforeEach(() => {
+      process.env.BRAINY_RUN_ID = 'run-9';
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), 'brainy-events-'));
+    });
+    afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+    test('an unreadable --file is reported and nothing is logged', async () => {
+      const file = path.join(dir, 'absent.json');
+      const { exitCode, errors } = await runCLI(['job', 'log-event', '--file', file]);
+      expect(exitCode).toBe(1);
+      expect(errors).toEqual([expect.stringContaining(`job log-event: --file ${file} is not readable JSON — ENOENT`)]);
+      expect(storageCalls()).toEqual([]);
+    });
+
+    test('--file that is not JSON is reported and nothing is logged', async () => {
+      const file = path.join(dir, 'events.json');
+      fs.writeFileSync(file, 'not json');
+      const { exitCode, errors } = await runCLI(['job', 'log-event', '--file', file]);
+      expect(exitCode).toBe(1);
+      expect(errors).toEqual([expect.stringMatching(/^job log-event: --file .* is not readable JSON — /)]);
+      expect(storageCalls()).toEqual([]);
+    });
+
+    test.each([
+      ['an empty array', '[]'],
+      ['an object', '{"action":"x","type":"email","target":"t"}'],
+    ])('--file holding %s is rejected and nothing is logged', async (_label, json) => {
+      const file = path.join(dir, 'events.json');
+      fs.writeFileSync(file, json);
+      const { exitCode, errors } = await runCLI(['job', 'log-event', '--file', file]);
+      expect(exitCode).toBe(1);
+      expect(errors).toEqual(['job log-event: --file must contain a non-empty JSON array of {action, type, target, detail?}']);
+      expect(storageCalls()).toEqual([]);
+    });
+
+    test('inline flags missing --target print the usage and log nothing', async () => {
+      const { exitCode, errors } = await runCLI(['job', 'log-event', '--action', 'x', '--type', 'email']);
+      expect(exitCode).toBe(1);
+      expect(errors).toEqual(['Usage: job log-event --action <a> --type <t> --target <x> [--detail <d>] | --file <events.json>']);
+      expect(storageCalls()).toEqual([]);
+    });
   });
 });

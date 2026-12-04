@@ -38,52 +38,11 @@ jest.mock('../backend/capture-service', () => ({
 }));
 
 const { main } = require('../backend/cli.js');
+const { runCLI: run } = require('./helpers/run-cli');
 
+// stdinBytes: piped input; without it stdin is an interactive terminal.
 function runCLI(args, stdinBytes) {
-  const origArgv = process.argv;
-  const origExit = process.exit;
-  const origLog = console.log;
-  const origError = console.error;
-  const origIsTTY = process.stdin.isTTY;
-  const origOn = process.stdin.on;
-  const origSetEncoding = process.stdin.setEncoding;
-
-  const output = [];
-  const errors = [];
-  let exitCode = 0;
-
-  process.argv = ['node', 'backend/cli.js', ...args];
-  console.log = (...a) => output.push(a.join(' '));
-  console.error = (...a) => errors.push(a.join(' '));
-  process.exit = (code) => {
-    exitCode = code;
-    throw new Error(`EXIT_${code}`);
-  };
-
-  if (stdinBytes !== undefined) {
-    process.stdin.isTTY = false;
-    process.stdin.on = (event, cb) => {
-      if (event === 'data') cb(stdinBytes);
-      if (event === 'end') cb();
-      return process.stdin;
-    };
-    process.stdin.setEncoding = () => {};
-  } else {
-    process.stdin.isTTY = true;
-  }
-
-  return main()
-    .catch(() => {})
-    .then(() => {
-      process.argv = origArgv;
-      process.exit = origExit;
-      console.log = origLog;
-      console.error = origError;
-      process.stdin.isTTY = origIsTTY;
-      process.stdin.on = origOn;
-      process.stdin.setEncoding = origSetEncoding;
-      return { output, errors, exitCode };
-    });
+  return run(main, args, stdinBytes === undefined ? { tty: true } : { stdin: stdinBytes });
 }
 
 beforeEach(() => {

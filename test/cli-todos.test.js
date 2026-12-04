@@ -37,34 +37,10 @@ jest.mock('../backend/capture-service', () => ({
 }));
 
 const { main } = require('../backend/cli.js');
+const { runCLI: run } = require('./helpers/run-cli');
 
 function runCLI(args) {
-  const origArgv = process.argv;
-  const origExit = process.exit;
-  const origLog = console.log;
-  const origError = console.error;
-
-  const output = [];
-  const errors = [];
-  let exitCode = 0;
-
-  process.argv = ['node', 'backend/cli.js', ...args];
-  console.log = (...a) => output.push(a.join(' '));
-  console.error = (...a) => errors.push(a.join(' '));
-  process.exit = (code) => {
-    exitCode = code;
-    throw new Error(`EXIT_${code}`);
-  };
-
-  return main()
-    .catch(() => {})
-    .then(() => {
-      process.argv = origArgv;
-      process.exit = origExit;
-      console.log = origLog;
-      console.error = origError;
-      return { output, errors, exitCode };
-    });
+  return run(main, args);
 }
 
 beforeEach(() => {
@@ -363,20 +339,45 @@ describe('todo update --field notes --append', () => {
 
   test('unknown TODO -> error, no write', async () => {
     mockStorage.getTodo.mockResolvedValue(null);
-    const { exitCode } = await runCLI(['todo', 'update', 'nope', '--field', 'notes', '--append', '--file', file]);
+    const { exitCode, errors } = await runCLI(['todo', 'update', 'nope', '--field', 'notes', '--append', '--file', file]);
     expect(exitCode).toBe(1);
+    expect(errors).toEqual(["TODO 'nope' not found"]);
     expect(mockStorage.updateTodo).not.toHaveBeenCalled();
   });
 
   test('--append without a content source is rejected', async () => {
-    const { exitCode } = await runCLI(['todo', 'update', 'trip', '--append']);
+    const { exitCode, errors } = await runCLI(['todo', 'update', 'trip', '--append']);
     expect(exitCode).toBe(1);
+    // --append alone is not a field flag, so this is the no-op-update guard.
+    expect(errors).toEqual([expect.stringMatching(/^Usage: todo update .*\nNothing to update: no field flag was given/)]);
     expect(mockStorage.updateTodo).not.toHaveBeenCalled();
   });
 
   test('--append with --clear is contradictory', async () => {
-    const { exitCode } = await runCLI(['todo', 'update', 'trip', '--field', 'notes', '--append', '--clear']);
+    const { exitCode, errors } = await runCLI(['todo', 'update', 'trip', '--field', 'notes', '--append', '--clear']);
     expect(exitCode).toBe(1);
+    expect(errors).toEqual([expect.stringMatching(/^todo update: --append adds to the notes and needs content: .*\n\(--append with --clear is contradictory\.\)$/)]);
     expect(mockStorage.updateTodo).not.toHaveBeenCalled();
+  });
+});
+
+// Error paths: exit 1, exactly the one message, and nothing beyond the read.
+describe('todo error paths', () => {
+  const storageCalls = () => Object.keys(mockStorage).filter((k) => mockStorage[k].mock.calls.length);
+
+  test('todo get of an unknown TODO is reported after the one read', async () => {
+    mockStorage.getTodo.mockResolvedValue(null);
+    const { exitCode, errors, output } = await runCLI(['todo', 'get', 'nope']);
+    expect(exitCode).toBe(1);
+    expect(errors).toEqual(["TODO 'nope' not found"]);
+    expect(output).toEqual([]);
+    expect(storageCalls()).toEqual(['getTodo']);
+  });
+
+  test('an unknown collateral action is reported and touches nothing', async () => {
+    const { exitCode, errors } = await runCLI(['todo', 'collateral', 'frob', 'trip']);
+    expect(exitCode).toBe(1);
+    expect(errors).toEqual(['Unknown collateral action: frob']);
+    expect(storageCalls()).toEqual([]);
   });
 });

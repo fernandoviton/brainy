@@ -66,46 +66,12 @@ const mockCaptureService = {
 jest.mock('../backend/capture-service', () => mockCaptureService);
 
 const { main } = require('../backend/cli.js');
+const { runCLI: run } = require('./helpers/run-cli');
 
-function runCLI(args) {
-  const origArgv = process.argv;
-  const origExit = process.exit;
-  const origLog = console.log;
-  const origError = console.error;
-
-  const output = [];
-  const errors = [];
-  let exitCode = 0;
-
-  process.argv = ['node', 'backend/cli.js', ...args];
-  console.log = (...a) => output.push(a.join(' '));
-  console.error = (...a) => errors.push(a.join(' '));
-  process.exit = (code) => {
-    exitCode = code;
-    throw new Error(`EXIT_${code}`);
-  };
-
-  return main()
-    .catch(() => {})
-    .then(() => {
-      process.argv = origArgv;
-      process.exit = origExit;
-      console.log = origLog;
-      console.error = origError;
-      return { output: output.join('\n'), errors: errors.join('\n'), exitCode };
-    });
-}
-
-// readStdin() resolves '' immediately when stdin is a TTY, so wrapping a run in
-// this can never hang on a pipe Jest will not close.
-async function withTtyStdin(fn) {
-  const orig = process.stdin.isTTY;
-  process.stdin.isTTY = true;
-  try {
-    return await fn();
-  } finally {
-    process.stdin.isTTY = orig;
-  }
+// opts: the shared harness's options, e.g. { tty: true } for an interactive stdin
+// (readStdin() then resolves '' at once, so --stdin can never hang on a pipe).
+function runCLI(args, opts = {}) {
+  return run(main, args, { join: true, ...opts });
 }
 
 // A real (non-TTY) pipe carrying `text`, closed immediately.
@@ -332,20 +298,24 @@ describe('AXIS 8: unknown-flag error shape is identical across commands', () => 
   });
 
   test('every error path exits exactly 1, never 0 and never a stray code', async () => {
+    // [argv, the message that path must print]
     const badInvocations = [
-      ['todo', 'list', '--zzz'],
-      ['todo', 'list', '-zzz'],
-      ['todo', 'frobnicate'],
-      ['frobnicate'],
-      ['knowledge', 'upsert', 'a.md'],
-      ['todo', 'update', 'a', '--file'],
+      [['todo', 'list', '--zzz'], /Unknown or unsupported flag for 'todo list': --zzz/],
+      [['todo', 'list', '-zzz'], /Single-dash flags are not supported: -zzz/],
+      [['todo', 'frobnicate'], /Unknown todo action: frobnicate/],
+      [['frobnicate'], /Unknown resource: frobnicate/],
+      [['knowledge', 'upsert', 'a.md'], /knowledge upsert: content is required/],
+      [['todo', 'update', 'a', '--file'], /--file requires a value/],
     ];
 
-    for (const argv of badInvocations) {
+    for (const [argv, message] of badInvocations) {
       jest.clearAllMocks();
-      const { exitCode, errors } = await withTtyStdin(() => runCLI(argv));
-      expect({ argv: argv.join(' '), exitCode }).toEqual({ argv: argv.join(' '), exitCode: 1 });
-      expect(errors.trim()).not.toBe('');
+      // Unjoined, so a guard that prints and then falls through to a later
+      // guard shows up as a second message.
+      const { exitCode, errors } = await runCLI(argv, { tty: true, join: false });
+      const cmd = argv.join(' ');
+      expect({ cmd, exitCode }).toEqual({ cmd, exitCode: 1 });
+      expect({ cmd, errors }).toEqual({ cmd, errors: [expect.stringMatching(message)] });
     }
   });
 });
@@ -518,6 +488,27 @@ describe('AXIS 9: --format json emits parseable JSON on documented commands', ()
     expect(JSON.parse(output)).toEqual({ ok: true, issues: [] });
   });
 
+  test('a failed check-integrity exits 2 and prints only the failures', async () => {
+    mockStorage.checkIntegrity.mockResolvedValueOnce({ ok: false, errors: ['orphan collateral x'] });
+
+    const { output, errors, exitCode } = await runCLI(['check-integrity']);
+
+    expect(exitCode).toBe(2);
+    expect(output).toBe('Integrity check failed:\n  - orphan collateral x');
+    expect(errors).toBe('');
+  });
+
+  test('a failed check-integrity --format json exits 2 with the result object', async () => {
+    const result = { ok: false, errors: ['orphan collateral x'] };
+    mockStorage.checkIntegrity.mockResolvedValueOnce(result);
+
+    const { output, errors, exitCode } = await runCLI(['check-integrity', '--format', 'json']);
+
+    expect(exitCode).toBe(2);
+    expect(JSON.parse(output)).toEqual(result);
+    expect(errors).toBe('');
+  });
+
   test('--format text is the explicit spelling of the default human output', async () => {
     jest.clearAllMocks();
     mockStorage.listTodos.mockResolvedValue([
@@ -538,21 +529,27 @@ describe('AXIS 9: --format json emits parseable JSON on documented commands', ()
     // `--format jsonn` silently printing the human table is the same class of
     // bug as `--priorty`: a typo that looks like it worked. The value deserves
     // the same validation the flag name gets.
+    // [argv, the command and value the message names]
     const probes = [
-      ['todo', 'list', '--format', 'yaml'],
-      ['capture', 'list', '--format', 'jsonn'],
-      ['knowledge', 'list', '--format=xml'],
-      ['todo', 'get', 'a', '--format', 'JSON '],
+      [['todo', 'list', '--format', 'yaml'], 'todo list', 'yaml'],
+      [['capture', 'list', '--format', 'jsonn'], 'capture list', 'jsonn'],
+      [['knowledge', 'list', '--format=xml'], 'knowledge list', 'xml'],
+      [['todo', 'get', 'a', '--format', 'JSON '], 'todo get', 'JSON '],
     ];
 
     const results = [];
-    for (const argv of probes) {
+    for (const [argv] of probes) {
       jest.clearAllMocks();
-      const { exitCode } = await runCLI(argv);
-      results.push({ argv: argv.join(' '), exitCode });
+      const { exitCode, errors } = await runCLI(argv);
+      results.push({ argv: argv.join(' '), exitCode, errors });
     }
 
-    expect(results).toEqual(probes.map((argv) => ({ argv: argv.join(' '), exitCode: 1 })));
+    expect(results).toEqual(probes.map(([argv, command, value]) => ({
+      argv: argv.join(' '),
+      exitCode: 1,
+      errors: expect.stringMatching(new RegExp(
+        `^${command}: unsupported --format value "${value}" — expected one of: json, text`)),
+    })));
   });
 });
 
@@ -591,7 +588,7 @@ describe('AXIS 7: missing required arguments are rejected locally', () => {
     let [, argv] = cases.find(([l]) => l === label);
     if (argv[argv.length - 1] === 'IGNORED') argv = [...argv.slice(0, -1), tmpFile('# body')];
 
-    const { errors, exitCode } = await withTtyStdin(() => runCLI(argv));
+    const { errors, exitCode } = await runCLI(argv, { tty: true });
 
     expect(exitCode).toBe(1);
     expect(errors).toMatch(/Usage/i);
@@ -615,16 +612,17 @@ describe('AXIS 11: destructive-if-empty paths are guarded', () => {
     const { errors, exitCode } = await runCLI(['knowledge', 'upsert', 'a.md', '--file', p]);
 
     expect(exitCode).toBe(1);
-    expect(errors.trim()).not.toBe('');
+    expect(errors).toMatch(/knowledge upsert: refusing to write empty knowledge content/);
     expect(mockStorage.upsertKnowledge).not.toHaveBeenCalled();
   });
 
   test('knowledge upsert with whitespace-only --file does not wipe the entry', async () => {
     const p = tmpFile('   \n\n  ');
 
-    const { exitCode } = await runCLI(['knowledge', 'upsert', 'a.md', '--file', p]);
+    const { exitCode, errors } = await runCLI(['knowledge', 'upsert', 'a.md', '--file', p]);
 
     expect(exitCode).toBe(1);
+    expect(errors).toMatch(/^knowledge upsert: refusing to write empty knowledge content/);
     expect(mockStorage.upsertKnowledge).not.toHaveBeenCalled();
   });
 
@@ -634,25 +632,26 @@ describe('AXIS 11: destructive-if-empty paths are guarded', () => {
   // live entry and prints success. Asking to read a pipe when there is no pipe
   // is a usage error on every command that accepts --stdin.
   test('knowledge upsert --stdin with no piped input is an error, not an empty write', async () => {
-    const { errors, exitCode } = await withTtyStdin(() => runCLI(['knowledge', 'upsert', 'a.md', '--stdin']));
+    const { errors, exitCode } = await runCLI(['knowledge', 'upsert', 'a.md', '--stdin'], { tty: true, join: false });
 
     expect(exitCode).toBe(1);
-    expect(errors.trim()).not.toBe('');
+    expect(errors).toEqual([expect.stringMatching(/^knowledge upsert: --stdin was given but nothing is piped in\./)]);
     expect(mockStorage.upsertKnowledge).not.toHaveBeenCalled();
   });
 
   test('todo update --field notes --stdin with no piped input is an error, not an empty write', async () => {
-    const { exitCode } = await withTtyStdin(() => runCLI(['todo', 'update', 'a', '--field', 'notes', '--stdin']));
+    const { exitCode, errors } = await runCLI(['todo', 'update', 'a', '--field', 'notes', '--stdin'], { tty: true, join: false });
 
     expect(exitCode).toBe(1);
+    expect(errors).toEqual([expect.stringMatching(/^todo update: --stdin was given but nothing is piped in\./)]);
     expect(mockStorage.updateTodo).not.toHaveBeenCalled();
   });
 
   test('todo create --field notes --stdin with no piped input is an error', async () => {
-    const { exitCode } = await withTtyStdin(() =>
-      runCLI(['todo', 'create', '--name', 'a', '--summary', 's', '--field', 'notes', '--stdin']));
+    const { exitCode, errors } = await runCLI(['todo', 'create', '--name', 'a', '--summary', 's', '--field', 'notes', '--stdin'], { tty: true, join: false });
 
     expect(exitCode).toBe(1);
+    expect(errors).toEqual([expect.stringMatching(/^todo create: --stdin was given but nothing is piped in\./)]);
     expect(mockStorage.createTodo).not.toHaveBeenCalled();
   });
 
@@ -660,18 +659,20 @@ describe('AXIS 11: destructive-if-empty paths are guarded', () => {
   // with no summary throws away the record's remaining value, so the summary is
   // required in the same way a content source is required for upsert.
   test('todo archive without --summary-text is rejected rather than archiving an empty summary', async () => {
-    const { exitCode } = await runCLI(['todo', 'archive', 'a', '--completion-date', '2026-01-01']);
+    const { exitCode, errors } = await runCLI(['todo', 'archive', 'a', '--completion-date', '2026-01-01']);
 
     expect(exitCode).toBe(1);
+    expect(errors).toMatch(/^Usage: todo archive .*\n--summary-text is required: archiving removes the TODO/);
     expect(mockStorage.completeTodo).not.toHaveBeenCalled();
   });
 
   // A bare `todo update <name>` has nothing to write. Reporting "Updated:" for
   // a no-op is the same false-success class as the old `-status` bug.
   test('todo update with no field flags is rejected instead of reporting a no-op success', async () => {
-    const { output, exitCode } = await runCLI(['todo', 'update', 'a']);
+    const { output, errors, exitCode } = await runCLI(['todo', 'update', 'a']);
 
     expect(exitCode).toBe(1);
+    expect(errors).toMatch(/^Usage: todo update .*\nNothing to update: no field flag was given/);
     expect(output).not.toMatch(/Updated:/);
     expect(mockStorage.updateTodo).not.toHaveBeenCalled();
   });
@@ -747,11 +748,11 @@ describe('AXIS 4/5: --file and --stdin behave identically on all three content c
     const build = CONTENT_COMMANDS.find(([l]) => l === label)[1];
     const missing = path.join(os.tmpdir(), `brainy-definitely-missing-${Date.now()}.md`);
 
-    const { errors, exitCode } = await runCLI(build(['--file', missing]));
+    const { errors, exitCode } = await runCLI(build(['--file', missing]), { join: false });
 
     expect(exitCode).toBe(1);
-    expect(errors).toContain(missing);
-    expect(errors).toContain('--file');
+    // One message, naming the flag and the path: no fall-through to a later error.
+    expect(errors).toEqual([expect.stringContaining(`--file ${missing} could not be read`)]);
     expectNoBackendCalls();
   });
 
@@ -776,7 +777,7 @@ describe('AXIS 4/5: --file and --stdin behave identically on all three content c
       ['capture', 'list', '--file', 'x.md'],
     ]) {
       jest.clearAllMocks();
-      const { exitCode, errors } = await withTtyStdin(() => runCLI(argv));
+      const { exitCode, errors } = await runCLI(argv, { tty: true });
       expect({ argv: argv.join(' '), exitCode }).toEqual({ argv: argv.join(' '), exitCode: 1 });
       expect(errors).toMatch(/--stdin|--file/);
       expectNoBackendCalls();
@@ -854,9 +855,11 @@ describe('unexpected positional arguments are reported, not dropped', () => {
   test.each(cases.map(([label]) => [label]))('`%s` exits 1 instead of silently ignoring the extra word', async (label) => {
     const [, argv] = cases.find(([l]) => l === label);
 
-    const { output, exitCode } = await runCLI(argv);
+    const { output, errors, exitCode } = await runCLI(argv);
 
     expect(exitCode).toBe(1);
+    expect(errors).toMatch(/^Unexpected argument for '[^']+': /);
+    expect(errors.split('\n')[0]).toMatch(new RegExp(`: ${argv[argv.length - 1]}$`));
     expect(output).not.toMatch(/^(Created|Updated|Deleted|Archived):/m);
     expectNoBackendCalls();
   });

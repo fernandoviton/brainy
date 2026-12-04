@@ -30,34 +30,10 @@ jest.mock('../backend/storage', () => ({
 jest.mock('../backend/capture-service', () => ({}));
 
 const { main, detectEncodingCorruption } = require('../backend/cli.js');
+const { runCLI: run } = require('./helpers/run-cli');
 
 function runCLI(args) {
-  const origArgv = process.argv;
-  const origExit = process.exit;
-  const origLog = console.log;
-  const origError = console.error;
-
-  const output = [];
-  const errors = [];
-  let exitCode = 0;
-
-  process.argv = ['node', 'backend/cli.js', ...args];
-  console.log = (...a) => output.push(a.join(' '));
-  console.error = (...a) => errors.push(a.join(' '));
-  process.exit = (code) => {
-    exitCode = code;
-    throw new Error(`EXIT_${code}`);
-  };
-
-  return main()
-    .catch(() => {})
-    .then(() => {
-      process.argv = origArgv;
-      process.exit = origExit;
-      console.log = origLog;
-      console.error = origError;
-      return { output, errors, exitCode };
-    });
+  return run(main, args);
 }
 
 function withStdin(text, fn) {
@@ -254,7 +230,7 @@ describe('todo create --field notes', () => {
     ]);
 
     expect(exitCode).toBe(1);
-    expect(errors.join('\n')).toMatch(/empty/i);
+    expect(errors).toEqual([expect.stringMatching(/^todo create: refusing to write empty notes /)]);
     expect(mockStorage.createTodo).not.toHaveBeenCalled();
     fs.unlinkSync(p);
   });
@@ -265,6 +241,7 @@ describe('todo create --field notes', () => {
 
     const blank = await runCLI(['todo', 'update', 'foo', '--field', 'notes', '--file', p]);
     expect(blank.exitCode).toBe(1);
+    expect(blank.errors).toEqual([expect.stringMatching(/^todo update: refusing to write empty notes .*\nTo blank the notes deliberately, use: todo update <name> --field notes --clear\n/)]);
     expect(mockStorage.updateTodo).not.toHaveBeenCalled();
 
     const cleared = await runCLI(['todo', 'update', 'foo', '--field', 'notes', '--clear']);

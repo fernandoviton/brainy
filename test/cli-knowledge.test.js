@@ -38,49 +38,11 @@ jest.mock('../backend/capture-service', () => ({
 }));
 
 const { main } = require('../backend/cli.js');
+const { runCLI: run } = require('./helpers/run-cli');
 
+// stdinText: piped input; without it stdin is an interactive terminal.
 function runCLI(args, stdinText) {
-  const origArgv = process.argv;
-  const origExit = process.exit;
-  const origLog = console.log;
-  const origError = console.error;
-  const origIsTTY = process.stdin.isTTY;
-
-  const output = [];
-  const errors = [];
-  let exitCode = 0;
-
-  process.argv = ['node', 'backend/cli.js', ...args];
-  console.log = (...a) => output.push(a.join(' '));
-  console.error = (...a) => errors.push(a.join(' '));
-  process.exit = (code) => {
-    exitCode = code;
-    throw new Error(`EXIT_${code}`);
-  };
-
-  if (stdinText !== undefined) {
-    process.stdin.isTTY = false;
-    const origOn = process.stdin.on.bind(process.stdin);
-    process.stdin.on = (event, cb) => {
-      if (event === 'data') cb(stdinText);
-      if (event === 'end') cb();
-      return process.stdin;
-    };
-    process.stdin.setEncoding = () => {};
-  } else {
-    process.stdin.isTTY = true;
-  }
-
-  return main()
-    .catch(() => {})
-    .then(() => {
-      process.argv = origArgv;
-      process.exit = origExit;
-      console.log = origLog;
-      console.error = origError;
-      process.stdin.isTTY = origIsTTY;
-      return { output, errors, exitCode };
-    });
+  return run(main, args, stdinText === undefined ? { tty: true } : { stdin: stdinText });
 }
 
 beforeEach(() => {
@@ -180,7 +142,7 @@ describe('knowledge attachment', () => {
     const { exitCode, errors } = await runCLI(['knowledge', 'attachment', 'frob', 'k.md']);
 
     expect(exitCode).toBe(1);
-    expect(errors.join('\n')).toMatch(/attachment/);
+    expect(errors).toEqual(['Unknown attachment action: frob']);
   });
 });
 
@@ -214,5 +176,27 @@ describe('knowledge get shows attachments', () => {
     const { output } = await runCLI(['knowledge', 'get', 'k.md']);
 
     expect(output.join('\n')).toBe('# body');
+  });
+});
+
+// Error paths: exit 1, exactly the one message, and nothing beyond the read.
+describe('knowledge error paths', () => {
+  const storageCalls = () => Object.keys(mockStorage).filter((k) => mockStorage[k].mock.calls.length);
+
+  test('knowledge get of an unknown path is reported after the one read', async () => {
+    mockStorage.getKnowledge.mockResolvedValue(null);
+    const { exitCode, errors, output } = await runCLI(['knowledge', 'get', 'no/such.md']);
+    expect(exitCode).toBe(1);
+    expect(errors).toEqual(["Knowledge 'no/such.md' not found"]);
+    expect(output).toEqual([]);
+    expect(storageCalls()).toEqual(['getKnowledge']);
+  });
+
+  test('an unknown knowledge action is reported, with the knowledge help on stdout', async () => {
+    const { exitCode, errors, output } = await runCLI(['knowledge', 'explode']);
+    expect(exitCode).toBe(1);
+    expect(errors).toEqual(['Unknown knowledge action: explode\n']);
+    expect(output.join('\n')).toMatch(/^Usage: node backend\/cli\.js knowledge /);
+    expect(storageCalls()).toEqual([]);
   });
 });

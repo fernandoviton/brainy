@@ -33,34 +33,10 @@ const mockCaptureService = {
 jest.mock('../backend/capture-service', () => mockCaptureService);
 
 const { main } = require('../backend/cli.js');
+const { runCLI: run } = require('./helpers/run-cli');
 
 function runCLI(args) {
-  const origArgv = process.argv;
-  const origExit = process.exit;
-  const origLog = console.log;
-  const origError = console.error;
-
-  const output = [];
-  const errors = [];
-  let exitCode = 0;
-
-  process.argv = ['node', 'backend/cli.js', ...args];
-  console.log = (...a) => output.push(a.join(' '));
-  console.error = (...a) => errors.push(a.join(' '));
-  process.exit = (code) => {
-    exitCode = code;
-    throw new Error(`EXIT_${code}`);
-  };
-
-  return main()
-    .catch(() => {})
-    .then(() => {
-      process.argv = origArgv;
-      process.exit = origExit;
-      console.log = origLog;
-      console.error = origError;
-      return { output, errors, exitCode };
-    });
+  return run(main, args);
 }
 
 beforeEach(() => {
@@ -181,7 +157,7 @@ describe('capture delete', () => {
 
     const { errors, exitCode } = await runCLI(['capture', 'delete', 'nonexistent']);
     expect(exitCode).toBe(1);
-    expect(errors[0]).toContain('not found');
+    expect(errors).toEqual(["Capture 'nonexistent' not found"]);
   });
 });
 
@@ -296,7 +272,7 @@ describe('capture media', () => {
 
     const { errors, exitCode } = await runCLI(['capture', 'media', 'nonexistent']);
     expect(exitCode).toBe(1);
-    expect(errors[0]).toContain('not found');
+    expect(errors).toEqual(["Capture 'nonexistent' not found"]);
   });
 
   test('capture media with no media shows message', async () => {
@@ -304,5 +280,29 @@ describe('capture media', () => {
 
     const { output } = await runCLI(['capture', 'media', 'aaa']);
     expect(output[0]).toContain('No media');
+  });
+});
+
+// Error paths: exit 1, exactly the one message, and nothing beyond the read.
+describe('capture error paths', () => {
+  const calls = (mock) => Object.keys(mock).filter((k) => mock[k].mock.calls.length);
+
+  test('capture get of an unknown id is reported after the one read', async () => {
+    mockCaptureService.getCapture.mockResolvedValue(null);
+    const { exitCode, errors, output } = await runCLI(['capture', 'get', 'nope']);
+    expect(exitCode).toBe(1);
+    expect(errors).toEqual(["Capture 'nope' not found"]);
+    expect(output).toEqual([]);
+    expect(calls(mockCaptureService)).toEqual(['getCapture']);
+    expect(calls(mockStorage)).toEqual([]);
+  });
+
+  test('an unknown capture action is reported, with the capture help on stdout', async () => {
+    const { exitCode, errors, output } = await runCLI(['capture', 'explode']);
+    expect(exitCode).toBe(1);
+    expect(errors).toEqual(['Unknown capture action: explode\n']);
+    expect(output.join('\n')).toMatch(/^Usage: node backend\/cli\.js capture /);
+    expect(calls(mockCaptureService)).toEqual([]);
+    expect(calls(mockStorage)).toEqual([]);
   });
 });
