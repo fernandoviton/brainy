@@ -28,7 +28,7 @@ let db;
 let anon;
 let alice;
 // { tables, views, sequences: { name: { owner } }, firstColumn: { table: col },
-//   functions: { name: { argTypes, isTrigger } } }
+//   functions: { name: { argTypes } } }
 let catalog;
 
 // Privileges anon holds on a table or view: [] when it is closed.
@@ -58,8 +58,7 @@ beforeAll(async () => {
      where n.nspname = 'public' and c.relkind in ('r', 'p', 'v', 'm', 'S', 'f')`);
   const fnRows = await db.query(`
     select p.proname as name,
-           array(select format_type(t, null) from unnest(p.proargtypes) t) as arg_types,
-           p.prorettype = 'trigger'::regtype as is_trigger
+           array(select format_type(t, null) from unnest(p.proargtypes) t) as arg_types
       from pg_proc p join pg_namespace n on n.oid = p.pronamespace
      where n.nspname = 'public'`);
   const of = (kinds) => rels.filter((r) => kinds.includes(r.kind));
@@ -68,7 +67,7 @@ beforeAll(async () => {
     views: of(['v', 'm']).map((r) => r.name),
     sequences: Object.fromEntries(of(['S']).map((r) => [r.name, { owner: r.owner }])),
     firstColumn: Object.fromEntries(rels.map((r) => [r.name, r.col])),
-    functions: Object.fromEntries(fnRows.map((r) => [r.name, { argTypes: r.arg_types, isTrigger: r.is_trigger }])),
+    functions: Object.fromEntries(fnRows.map((r) => [r.name, { argTypes: r.arg_types }])),
   };
 });
 
@@ -128,14 +127,9 @@ describe('sql/setup.sql: no anonymous access', () => {
   });
 
   test.each(functions)('anon cannot call %s', async (fn) => {
-    const { argTypes, isTrigger } = catalog.functions[fn];
-    if (isTrigger) {
-      // Postgres refuses to call a trigger function outside a trigger, so
-      // EXECUTE on one gives anon nothing (brainy_update_updated_at keeps the
-      // default grant). Check only that it can't be called.
-      await expect(anon.query(`select ${fn}()`)).rejects.toThrow(/permission denied|only be called as triggers/);
-      return;
-    }
+    const { argTypes } = catalog.functions[fn];
+    // Trigger functions are revoked too: Postgres would refuse a direct call
+    // anyway, but the EXECUTE check comes first, so anon is denied outright.
     // Arguments come from a subquery (offset 0 keeps it from being flattened)
     // so the planner can't fold a call with constant NULLs away unchecked.
     const cols = argTypes.map((t, i) => `null::${t} as a${i}`);

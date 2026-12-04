@@ -826,6 +826,7 @@ $$;
 
 -- Functions: signed-in users only (Supabase grants new functions to anon by
 -- default, and Postgres to PUBLIC).
+revoke all on function brainy_update_updated_at() from public, anon;
 revoke all on function brainy_require_user() from public, anon;
 revoke all on function brainy_recurrence_step(date, integer, text, integer) from public, anon;
 revoke all on function brainy_next_fixed_due(date, integer, text, date) from public, anon;
