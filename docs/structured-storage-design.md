@@ -81,7 +81,7 @@ Autopay emails only give a partial view, since not every biller emails. Fernando
 | `reference` | invoice or order # |
 | `paid_on`, `paid_amount`, `payment_ref` | filled in when paid (the only fields edited after the fact); empty = not paid yet, and chasing that is a TODO |
 | `details` | JSON for data specific to a kind |
-| `source`, `source_ref` | todo / email / manual / import, plus the Gmail **message** ID or archive entry; unique per user, so nothing is recorded twice |
+| `source`, `source_ref` | todo / email / capture / manual / import, plus the Gmail **message** ID, capture id or archive entry; unique per user and kind, so nothing is recorded twice |
 | `storage_path` | invoice PDF, optional |
 
 Database rules:
@@ -134,11 +134,12 @@ Not in this plan: bills (TODO `design-bills`, which Fernando will start) and ful
 
 ### As built (step 2)
 - `brainy_event_kinds` is **global** (no `user_id`): signed-in users read it; only `setup.sql` writes it.
-- The rules live in one trigger with a SQLSTATE and hint each: `BRE01` unknown kind, `BRE02` job/purchase without a vendor, `BRE03` purchase without an amount, `BRE04` a future date (checked against the latest date on Earth, UTC+14, so a real "today" is never refused; the CLI checks the exact local date), `BRE05` an edit to anything but `paid_on`/`paid_amount`/`payment_ref`/`storage_path`, `BRE06` an event on a skipped occurrence, `BRE07` a TODO or archive row linked to someone else's event.
+- The rules live in one trigger with a SQLSTATE and hint each: `BRE01` unknown kind, `BRE02` job/purchase without a vendor, `BRE03` purchase without an amount, `BRE04` a future date (checked against the latest date on Earth, UTC+14, so a real "today" is never refused; the CLI checks the exact local date), `BRE05` an edit to anything but `paid_on`/`paid_amount`/`payment_ref`/`storage_path`, `BRE06` an event on a skipped occurrence, `BRE07` a link to someone else's event or rule, `BRE08` no title, `BRE09` no date or a bad value in `p_event`, `BRE10` an amount with more than 2 decimals or of 10 billion or more, `BRE11` paid before it happened, `BRE12` a `storage_path` outside the user's folder, `BRE13` source `todo` outside a completion.
 - `source` + `source_ref` is unique **per kind** (`(user_id, source, source_ref, kind)`), so one invoice email can carry a job and a purchase.
 - `brainy_complete_todo` gained `p_event jsonb` (source `todo`, `source_ref` = the archive row's id, `recurrence_id` from the TODO).
 - CLI: `event record|list|get|pay|delete|kinds`, `todo complete --event-kind … --event-title …` (or `--event-file`), `todo create/update --event-id`. `event pay` defaults to today and the event's amount. `todo complete`/`skip`/`archive` now default to the local date rather than the database's UTC date.
-- Not built yet: uploading an event's file (`storage_path` takes an existing path in `brainy_files`).
+- Completed follow-up TODOs keep their `event_id` in the archive snapshot; `event get` lists them.
+- Not built yet: attaching or uploading an event's file. The database lets `storage_path` change later for that command; the CLI doesn't set it at all for now, since a bad path couldn't be fixed and would break backups.
 
 ## Gaps knowingly left open
 Bills and accounts (`design-bills`), full-text search (`knowledge-full-text-search`), inventory counts, people and places tables, monitoring-style schedules, usage-based or conditional recurrences, notifications.

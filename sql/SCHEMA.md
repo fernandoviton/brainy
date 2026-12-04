@@ -111,8 +111,8 @@ users can read it, and only `setup.sql` writes it.
                               │  amount, reference            │
                               │  paid_on, paid_amount,        │
                               │  payment_ref                  │
-                              │  source {todo,email,manual,   │
-                              │          import}, source_ref  │
+                              │  source {todo,email,capture,  │
+                              │   manual,import}, source_ref  │
                               │  recurrence_id uuid FK        │
                               │  notes, knowledge_path,       │
                               │  details jsonb, storage_path  │
@@ -141,7 +141,7 @@ users can read it, and only `setup.sql` writes it.
 
 **Functions** (all `security invoker`, so RLS applies; executable by `authenticated` only):
 - `brainy_complete_todo(p_name, p_completed_on date = current_date, p_summary text, p_outcome = 'done', p_event jsonb = null)` → jsonb `{name, year_month, outcome, recurrence_id, rule_stopped, event_id, next}`. The only archive path, for one-off and recurring TODOs alike. One transaction: record the event if `p_event` is given, snapshot the TODO and its collateral into `brainy_archive_entries` (linked to the event), append to `brainy_archive_summaries`, delete the TODO, and if its rule is active insert the next occurrence. Collateral and `event_id` aren't copied to the next occurrence. `current_date` is the server's (UTC on Supabase), so the CLI always passes the local date.
-  - `p_event`: an object of event fields (`kind`, `title`, `occurred_on`, `notes`, `vendor`, `asset`, `knowledge_path`, `amount`, `reference`, `paid_on`, `paid_amount`, `payment_ref`, `details`, `storage_path`; any other key is refused). `occurred_on` defaults to `p_completed_on`; `source` is `todo`, `source_ref` the archive row's id, and `recurrence_id` the TODO's rule. A rule violation rolls the whole completion back. With `p_outcome = 'skipped'` it raises `BRE06`.
+  - `p_event`: an object of event fields (`kind`, `title`, `occurred_on`, `notes`, `vendor`, `asset`, `knowledge_path`, `amount`, `reference`, `paid_on`, `paid_amount`, `payment_ref`, `details`, `storage_path`; any other key is refused, and a value that doesn't cast is `BRE09`). `occurred_on` defaults to `p_completed_on`; `source` is `todo` (allowed only here, through the transaction-local setting `brainy.recording_completion_event`), `source_ref` the archive row's id, and `recurrence_id` the TODO's rule. A rule violation rolls the whole completion back. With `p_outcome = 'skipped'` it raises `BRE06`.
   - Before events it had four arguments. `setup.sql` drops that signature by name before creating this one, since `create or replace` with a new argument list would add an overload and make named calls ambiguous.
   - Next due, `anchor = completion`: `p_completed_on + every_n unit`.
   - Next due, `anchor = fixed`: the first slot `first_due + k * every_n unit` after the finished occurrence's due date, the completion date and today. Finishing early doesn't recreate the same slot, and finishing late creates one TODO, not a backlog. Slots are always counted from `first_due`, so month ends don't drift.
@@ -164,21 +164,28 @@ An event is a **completed** thing worth looking up later (a contractor job, a pu
 
 **`brainy_events`**: one row per completed thing.
 - `kind` FK → `brainy_event_kinds`, `occurred_on` (NN), `title` (NN, not blank), `notes`, `vendor`, `asset`, `knowledge_path` (a detailed write-up), `recurrence_id` FK → `brainy_recurrences` (set when it came from a recurring TODO)
-- `amount` numeric(12,2) (negative for credits and refunds), `reference` (invoice or order #)
+- `amount` numeric (at most 2 decimals and under 10 billion, checked by the trigger; plain `numeric` so 12.345 is refused rather than rounded; negative for credits and refunds), `reference` (invoice or order #)
 - `paid_on`, `paid_amount`, `payment_ref`: filled in when paid; empty = not paid (chasing it is a TODO). CHK `brainy_event_paid_needs_paid_on`.
-- `details` jsonb (CHK: an object), `source` {todo, email, manual, import} (default manual), `source_ref` (the archive row's id, a Gmail message ID, ...), `storage_path` (e.g. the invoice PDF in `brainy_files`)
+- `details` jsonb (CHK: an object), `source` {todo, email, capture, manual, import} (default manual; constraint `brainy_events_source_check`, re-created by `setup.sql`), `source_ref` (the archive row's id, a Gmail message ID, a capture id, ...), `storage_path` (e.g. the invoice PDF in `brainy_files`, under `<user_id>/`; the CLI can't set it yet)
 - Partial unique index `(user_id, source, source_ref, kind)` where `source_ref` is not null: nothing is recorded twice from the same source, while one email can still carry, say, a job and a purchase.
 - No index on `vendor`/`asset`: lookups are case-insensitive substring matches over a few hundred rows, which a btree can't serve. `pg_trgm` if it's ever needed.
 
 **On `brainy_todos`**: `event_id` FK → `brainy_events` (on delete set null): the completed event a TODO follows up on (the pay-the-invoice TODO → the job). **On `brainy_archive_entries`**: `event_id` (on delete set null): the event recorded when it was completed. The archive's `todo_snapshot` is unchanged.
 
 **Rules** (`brainy_events_before_write`, before insert or update; each error has a hint):
-- Trims `vendor`, `asset`, `reference`, `knowledge_path`; blank becomes null.
+- Trims `title`, `vendor`, `asset`, `reference`, `knowledge_path`, `storage_path`; blank becomes null.
+- `BRE08`: no title. `BRE09`: no date (or, in `p_event`, a value that doesn't cast).
 - `BRE01`: unknown kind (the hint lists the kinds).
 - `BRE02`: `job` and `purchase` need a `vendor`. `BRE03`: `purchase` needs an `amount`.
 - `BRE04`: `occurred_on` (on insert) and `paid_on` can't be in the future. "Future" is after the latest calendar date anywhere on Earth (`brainy_latest_today()`: UTC + 14 h), so a real "today" is never refused, whatever the server's or client's timezone. The CLI checks the exact local date itself.
-- `BRE05`: once recorded, only `paid_on`, `paid_amount`, `payment_ref` and `storage_path` change. A wrong event is deleted and recorded again.
-- `BRE07` (`brainy_guard_event_link`, on `brainy_todos` and `brainy_archive_entries`): `event_id` must be one of the user's own events.
+- `BRE05`: once recorded, only `paid_on`, `paid_amount`, `payment_ref` and `storage_path` change. A wrong event is deleted and recorded again. (The CLI edits only the payment; `storage_path` is for a future attach command.)
+- `BRE07`: `recurrence_id` must be one of the user's own rules; and (`brainy_guard_event_link`, on `brainy_todos` and `brainy_archive_entries`) `event_id` must be one of the user's own events.
+- `BRE10`: `amount` / `paid_amount` with more than 2 decimals, or 10 billion or more.
+- `BRE11`: `paid_on` before `occurred_on`.
+- `BRE12`: `storage_path` not under `<user_id>/`.
+- `BRE13`: source `todo` outside `brainy_complete_todo`.
+
+**Completed follow-ups:** completing a follow-up TODO keeps its `event_id` only in the archive's `todo_snapshot`; `event get` finds those with `todo_snapshot->>'event_id'` (deleting the event doesn't clear that JSON).
 
 **Recording one while completing a TODO**: `brainy_complete_todo(..., p_event jsonb)` (below). `BRE06`: a skipped occurrence records no event.
 
@@ -257,6 +264,10 @@ Design: `docs/scheduler-architecture.md`.
 | `brainy_events`  | `idx_brainy_events_source`           | UNIQUE `(user_id, source, source_ref, kind)` WHERE source_ref IS NOT NULL |
 | `brainy_events`  | `idx_brainy_events_user_occurred`    | `(user_id, occurred_on desc)` |
 | `brainy_events`  | `idx_brainy_events_user_kind`        | `(user_id, kind, occurred_on desc)` |
+
+## Privileges
+
+Besides RLS: `anon` holds nothing on any table or function, and signed-in users hold no TRUNCATE (it skips RLS and cascades); both are enforced by `test/schema-hardening.test.js`.
 
 ## Triggers
 
