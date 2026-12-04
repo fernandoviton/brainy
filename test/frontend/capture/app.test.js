@@ -43,9 +43,10 @@ function buildMockDOM() {
   const fileInput = makeEl('file-input');
   fileInput.click = jest.fn();
   fileInput.files = [];
-  const filePreview = makeEl('file-preview');
-  filePreview.innerHTML = '';
-  filePreview.children = [];
+  // A real element inside a form, as on the page: a click on a rendered
+  // remove button bubbles to the listener app.js puts on #file-preview, and
+  // would submit the form if the button weren't type="button".
+  elements['file-preview'] = new JSDOM('<form><div id="file-preview"></div></form>').window.document.getElementById('file-preview');
   makeEl('attach-btn');
   makeEl('resize-status');
 
@@ -53,6 +54,19 @@ function buildMockDOM() {
     elements,
     listeners,
     getElementById: jest.fn((id) => elements[id]),
+  };
+}
+
+// setTimeout/clearTimeout that only run when the test says so.
+function fakeTimers() {
+  const pending = new Map();
+  let nextId = 1;
+  return {
+    setTimeout: jest.fn((fn) => { const id = nextId++; pending.set(id, fn); return id; }),
+    clearTimeout: jest.fn((id) => { pending.delete(id); }),
+    runAll() {
+      for (const [id, fn] of [...pending]) { pending.delete(id); fn(); }
+    },
   };
 }
 
@@ -71,13 +85,18 @@ function loadApp(overrides) {
     signOut: mockSignOut,
     getUser: mockGetUser,
   };
+  // Uploads and inserts happen inside uploadCapture, which is mocked, so
+  // mockFrom/mockStorageFrom are only reached if app.js calls db directly.
+  const mockStorageFrom = jest.fn();
   const mockCreateClient = jest.fn().mockReturnValue({
     auth: mockAuth,
     from: mockFrom,
+    storage: { from: mockStorageFrom },
   });
   const mockUploadCapture = jest.fn().mockResolvedValue({ captureId: 'cap-123', resizedFiles: [] });
 
   const dom = buildMockDOM();
+  const timers = fakeTimers();
   const ctx = {
     CONFIG: { SUPABASE_URL: 'https://test.supabase.co', SUPABASE_PUBLISHABLE_KEY: 'test-key' },
     supabase: { createClient: mockCreateClient },
@@ -85,7 +104,8 @@ function loadApp(overrides) {
     document: dom,
     window: { location: { origin: 'https://example.com', pathname: '/brainy/capture/' } },
     navigator: { onLine: true },
-    setTimeout: jest.fn(),
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
     console: { error: jest.fn() },
     ...overrides,
   };
@@ -93,7 +113,7 @@ function loadApp(overrides) {
   vm.runInContext(utilsCode, ctx);
   vm.runInContext(appCode, ctx);
 
-  return { ctx, dom, mockCreateClient, mockAuth, mockFrom, mockInsert, mockUploadCapture, mockSignIn, mockSignOut, authCallback };
+  return { ctx, dom, timers, mockCreateClient, mockAuth, mockFrom, mockInsert, mockStorageFrom, mockUploadCapture, mockSignIn, mockSignOut, authCallback };
 }
 
 describe('app initialization', () => {
@@ -124,8 +144,17 @@ describe('app initialization', () => {
 
 describe('form submission', () => {
   test('calls uploadCapture with db, userId, text, and pendingFiles', async () => {
-    const { dom, mockUploadCapture } = loadApp();
-    dom.elements['capture-text'].value = 'test thought';
+    const { dom, ctx, mockAuth, mockCreateClient, mockUploadCapture } = loadApp();
+    mockAuth.getUser.mockResolvedValue({ data: { user: { id: 'user-42' } } });
+    dom.elements['capture-text'].value = '  test thought  ';
+    const photo = { name: 'photo.jpg', type: 'image/jpeg', size: 5000 };
+    ctx._pendingFiles = [photo];
+    // Copy the array as passed: success clears the pending list afterwards.
+    let filesPassed;
+    mockUploadCapture.mockImplementation((db, userId, text, files) => {
+      filesPassed = files.slice();
+      return Promise.resolve({ captureId: 'cap-123', resizedFiles: [] });
+    });
 
     const submitHandler = dom.listeners['capture-form:submit'];
     const mockEvent = { preventDefault: jest.fn() };
@@ -135,12 +164,12 @@ describe('form submission', () => {
     await flushPromises();
 
     expect(mockEvent.preventDefault).toHaveBeenCalled();
-    expect(mockUploadCapture).toHaveBeenCalledWith(
-      expect.anything(), // db client
-      'test-user-id',
-      'test thought',
-      [], // no pending files
-    );
+    expect(mockUploadCapture).toHaveBeenCalledTimes(1);
+    const [client, userId, text] = mockUploadCapture.mock.calls[0];
+    expect(client).toBe(mockCreateClient.mock.results[0].value);
+    expect(userId).toBe('user-42');
+    expect(text).toBe('test thought');
+    expect(filesPassed).toEqual([photo]);
   });
 
   test('clears textarea on successful submit', async () => {
@@ -156,15 +185,32 @@ describe('form submission', () => {
   });
 
   test('does not submit when user is not authenticated', async () => {
-    const { dom, mockUploadCapture, mockAuth } = loadApp();
+    // Without the guard, user.id on null throws, which also uploads nothing:
+    // check the guard's own message and that the form is kept for a retry.
+    const { dom, ctx, mockUploadCapture, mockAuth, mockFrom, mockStorageFrom } = loadApp();
     mockAuth.getUser.mockResolvedValue({ data: { user: null } });
     dom.elements['capture-text'].value = 'test thought';
+    const photo = { name: 'photo.jpg', type: 'image/jpeg', size: 5000 };
+    dom.elements['file-input'].files = [photo];
+    dom.listeners['file-input:change']();
+    const previewBefore = dom.elements['file-preview'].innerHTML;
+    expect(previewBefore).toContain('photo.jpg');
 
     const submitHandler = dom.listeners['capture-form:submit'];
     submitHandler({ preventDefault: jest.fn() });
+    expect(dom.elements['capture-btn'].disabled).toBe(true);
 
     await flushPromises();
+    expect(dom.elements['status-msg'].textContent).toBe('Capture failed: not signed in');
+    expect(dom.elements['status-msg'].className).toBe('status-error');
+    expect(dom.elements['capture-btn'].disabled).toBe(false);
+    expect(dom.elements['capture-btn'].textContent).toBe('Capture');
+    expect(dom.elements['capture-text'].value).toBe('test thought');
+    expect(ctx._pendingFiles).toEqual([photo]);
+    expect(dom.elements['file-preview'].innerHTML).toBe(previewBefore);
     expect(mockUploadCapture).not.toHaveBeenCalled();
+    expect(mockStorageFrom).not.toHaveBeenCalled();
+    expect(mockFrom).not.toHaveBeenCalled();
   });
 
   test('does not submit empty text with no files', async () => {
@@ -203,6 +249,49 @@ describe('form submission', () => {
     await flushPromises();
     expect(dom.elements['status-msg'].textContent).toBe('Capture failed: check your internet connection');
     expect(mockUploadCapture).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    [true, 'Failed to fetch', "can't find the file, please try again"],
+    // Firefox: mentions both, and it's a network error.
+    [true, 'NetworkError when attempting to fetch resource.', 'check your internet connection'],
+    [true, 'Network request failed', 'check your internet connection'],
+    // Safari
+    [true, 'Load failed', 'check your internet connection'],
+    // How Safari's error really arrives, wrapped by upload.js / supabase-js.
+    [true, 'Upload failed: Load failed', 'check your internet connection'],
+    [true, 'Capture failed: TypeError: Load failed', 'check your internet connection'],
+    [true, 'Media record failed: TypeError: Load failed', 'check your internet connection'],
+    [true, 'Upload failed: quota exceeded', 'Upload failed: quota exceeded'],
+    // Offline wins over the error text, with the not-signed-in guard's wording.
+    [false, 'Failed to fetch', 'no internet connection'],
+    [false, 'Upload failed: quota exceeded', 'no internet connection'],
+  ])('online=%s: error %j is shown as %j', async (online, message, shown) => {
+    const { dom, ctx, mockUploadCapture } = loadApp();
+    ctx.navigator.onLine = online;
+    mockUploadCapture.mockRejectedValue(new TypeError(message));
+    dom.elements['capture-text'].value = 'test thought';
+
+    dom.listeners['capture-form:submit']({ preventDefault: jest.fn() });
+
+    await flushPromises();
+    expect(dom.elements['status-msg'].textContent).toBe('Capture failed: ' + shown);
+    expect(dom.elements['status-msg'].className).toBe('status-error');
+    expect(dom.elements['capture-btn'].disabled).toBe(false);
+  });
+
+  test('a new submit clears the previous error and resize messages', () => {
+    const { dom } = loadApp();
+    dom.elements['status-msg'].textContent = 'Capture failed: not signed in';
+    dom.elements['status-msg'].className = 'status-error';
+    dom.elements['resize-status'].textContent = 'Resized: old.jpg';
+    dom.elements['capture-text'].value = 'test thought';
+
+    dom.listeners['capture-form:submit']({ preventDefault: jest.fn() });
+
+    expect(dom.elements['status-msg'].textContent).toBe('');
+    expect(dom.elements['status-msg'].className).toBe('');
+    expect(dom.elements['resize-status'].textContent).toBe('');
   });
 });
 
@@ -274,6 +363,51 @@ describe('capture feedback', () => {
     expect(dom.elements['capture-btn'].className).toBe('');
   });
 
+  test('a submit within 1.5s of a success is not relabelled by the old timer', async () => {
+    const { dom, timers, mockUploadCapture } = loadApp();
+    const btn = dom.elements['capture-btn'];
+    const submit = () => dom.listeners['capture-form:submit']({ preventDefault: jest.fn() });
+    dom.elements['capture-text'].value = 'first';
+    submit();
+    await flushPromises();
+    expect(btn.className).toBe('btn-success');
+
+    let failSecond;
+    mockUploadCapture.mockReturnValue(new Promise((resolve, reject) => { failSecond = reject; }));
+    dom.elements['capture-text'].value = 'second';
+    submit();
+    expect(btn.textContent).toBe('Capturing...');
+    expect(btn.className).toBe('');
+
+    await flushPromises();
+    timers.runAll(); // the first capture's 1500 ms reset
+    expect(btn.disabled).toBe(true);
+    expect(btn.textContent).toBe('Capturing...');
+
+    failSecond(new Error('fail'));
+    await flushPromises();
+    expect(btn.disabled).toBe(false);
+    expect(btn.textContent).toBe('Capture');
+    expect(btn.className).toBe('');
+  });
+
+  test('an empty submit (double tap) after a success still lets the 1.5s reset run', async () => {
+    const { dom, timers, mockAuth } = loadApp();
+    const btn = dom.elements['capture-btn'];
+    const submit = () => dom.listeners['capture-form:submit']({ preventDefault: jest.fn() });
+    dom.elements['capture-text'].value = 'first';
+    submit();
+    await flushPromises();
+    expect(btn.textContent).toBe('\u2713 Done!');
+
+    submit(); // text was cleared and no files are pending
+    expect(mockAuth.getUser).toHaveBeenCalledTimes(1);
+
+    timers.runAll();
+    expect(btn.textContent).toBe('Capture');
+    expect(btn.className).toBe('');
+  });
+
   test('shows error message on upload failure', async () => {
     const { dom, mockUploadCapture } = loadApp();
     mockUploadCapture.mockRejectedValue(new Error('Upload failed: quota exceeded'));
@@ -300,21 +434,6 @@ describe('capture feedback', () => {
     await flushPromises();
     expect(dom.elements['capture-btn'].disabled).toBe(false);
     expect(dom.elements['capture-btn'].textContent).toBe('Capture');
-  });
-
-  test('button re-enables when user is not authenticated', async () => {
-    const { dom, mockAuth } = loadApp();
-    mockAuth.getUser.mockResolvedValue({ data: { user: null } });
-    dom.elements['capture-text'].value = 'test thought';
-
-    const submitHandler = dom.listeners['capture-form:submit'];
-    submitHandler({ preventDefault: jest.fn() });
-
-    await flushPromises();
-    expect(dom.elements['capture-btn'].disabled).toBe(false);
-    expect(dom.elements['capture-btn'].textContent).toBe('Capture');
-    expect(dom.elements['status-msg'].className).toBe('status-error');
-    expect(dom.elements['status-msg'].textContent).toBe('Capture failed: not signed in');
   });
 
   test('shows offline message when not signed in and offline', async () => {
@@ -402,7 +521,45 @@ describe('capture feedback', () => {
 
     await flushPromises();
     await flushPromises();
-    expect(dom.elements['resize-status'].textContent).toContain('big.jpg');
+    expect(dom.elements['resize-status'].textContent).toBe('Resized: big.jpg');
+  });
+
+  test('lists every resized file in the resize notification', async () => {
+    const { dom, ctx, mockUploadCapture } = loadApp();
+    mockUploadCapture.mockResolvedValue({
+      captureId: 'cap-123',
+      resizedFiles: [
+        { name: 'a.jpg', wasResized: true },
+        { name: 'b.jpg', wasResized: true },
+      ],
+    });
+    dom.elements['capture-text'].value = 'test';
+    ctx._pendingFiles = [
+      { name: 'a.jpg', type: 'image/jpeg', size: 8000000 },
+      { name: 'b.jpg', type: 'image/jpeg', size: 8000000 },
+    ];
+
+    dom.listeners['capture-form:submit']({ preventDefault: jest.fn() });
+
+    await flushPromises();
+    expect(dom.elements['resize-status'].textContent).toBe('Resized: a.jpg, b.jpg');
+  });
+
+  test('shows no resize notification when no file was resized', async () => {
+    const { dom, ctx, mockUploadCapture } = loadApp();
+    mockUploadCapture.mockResolvedValue({
+      captureId: 'cap-123',
+      resizedFiles: [{ name: 'small.jpg', wasResized: false }],
+    });
+    dom.elements['capture-text'].value = 'test';
+    ctx._pendingFiles = [{ name: 'small.jpg', type: 'image/jpeg', size: 1000 }];
+
+    dom.listeners['capture-form:submit']({ preventDefault: jest.fn() });
+
+    await flushPromises();
+    await flushPromises();
+    expect(dom.elements['capture-btn'].textContent).toBe('\u2713 Done!');
+    expect(dom.elements['resize-status'].textContent).toBe('');
   });
 });
 
@@ -467,21 +624,113 @@ describe('file attachment UI', () => {
     expect(preview.querySelector('.file-preview-item span').textContent).toBe(name);
   });
 
-  test('remove button clears file from pending list', () => {
+  function selectFiles(dom, names) {
+    dom.elements['file-input'].files = names.map((name) => ({ name, type: 'image/jpeg', size: 1000 }));
+    dom.listeners['file-input:change']();
+  }
+  const previewNames = (dom) => [...dom.elements['file-preview'].querySelectorAll('.file-preview-item span')]
+    .map((span) => span.textContent);
+  const removeButtons = (dom) => [...dom.elements['file-preview'].querySelectorAll('button.remove-file')];
+
+  test('remove buttons are type="button", so clicking one does not submit the form', () => {
+    const { dom } = loadApp();
+    selectFiles(dom, ['a.jpg', 'b.jpg']);
+    const submitted = jest.fn((e) => e.preventDefault());
+    dom.elements['file-preview'].closest('form').addEventListener('submit', submitted);
+
+    expect(removeButtons(dom).map((b) => b.type)).toEqual(['button', 'button']);
+    removeButtons(dom)[0].click();
+
+    expect(submitted).not.toHaveBeenCalled();
+  });
+
+  test('while uploading, the file list cannot be changed', async () => {
+    // Otherwise a file removed mid-upload is uploaded anyway, and one added
+    // mid-upload is dropped without being sent when the upload succeeds.
+    const { dom, ctx, mockUploadCapture } = loadApp();
+    let finish;
+    mockUploadCapture.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    const submitted = jest.fn((e) => e.preventDefault());
+    dom.elements['file-preview'].closest('form').addEventListener('submit', submitted);
+    selectFiles(dom, ['a.jpg', 'b.jpg']);
+    dom.elements['capture-text'].value = 'test';
+
+    dom.listeners['capture-form:submit']({ preventDefault: jest.fn() });
+    expect(dom.elements['attach-btn'].disabled).toBe(true);
+    await flushPromises();
+
+    removeButtons(dom)[0].click();
+    selectFiles(dom, ['c.jpg']);
+    expect(ctx._pendingFiles.map((f) => f.name)).toEqual(['a.jpg', 'b.jpg']);
+    expect(previewNames(dom)).toEqual(['a.jpg', 'b.jpg']);
+    expect(submitted).not.toHaveBeenCalled();
+
+    finish({ captureId: 'cap-123', resizedFiles: [] });
+    await flushPromises();
+    expect(dom.elements['attach-btn'].disabled).toBe(false);
+    selectFiles(dom, ['d.jpg']);
+    expect(ctx._pendingFiles.map((f) => f.name)).toEqual(['d.jpg']);
+  });
+
+  test('after a failed upload, the file list can be changed again', async () => {
+    const { dom, ctx, mockUploadCapture } = loadApp();
+    mockUploadCapture.mockRejectedValue(new Error('fail'));
+    selectFiles(dom, ['a.jpg', 'b.jpg']);
+    dom.elements['capture-text'].value = 'test';
+
+    dom.listeners['capture-form:submit']({ preventDefault: jest.fn() });
+    await flushPromises();
+
+    expect(dom.elements['attach-btn'].disabled).toBe(false);
+    removeButtons(dom)[0].click();
+    selectFiles(dom, ['c.jpg']);
+    expect(ctx._pendingFiles.map((f) => f.name)).toEqual(['b.jpg', 'c.jpg']);
+  });
+
+  test('clicking a rendered remove button removes that file and re-renders', () => {
     const { dom, ctx } = loadApp();
-    dom.elements['file-input'].files = [
-      { name: 'a.jpg', type: 'image/jpeg', size: 1000 },
-      { name: 'b.jpg', type: 'image/jpeg', size: 2000 },
-    ];
+    selectFiles(dom, ['a.jpg', 'b.jpg', 'c.jpg']);
+    expect(removeButtons(dom).map((b) => b.dataset.index)).toEqual(['0', '1', '2']);
 
-    const changeHandler = dom.listeners['file-input:change'];
-    changeHandler();
+    removeButtons(dom)[1].click();
 
-    // Simulate clicking remove on first file
-    expect(ctx._pendingFiles.length).toBe(2);
-    ctx._removeFile(0);
-    expect(ctx._pendingFiles.length).toBe(1);
-    expect(ctx._pendingFiles[0].name).toBe('b.jpg');
+    expect(ctx._pendingFiles.map((f) => f.name)).toEqual(['a.jpg', 'c.jpg']);
+    expect(previewNames(dom)).toEqual(['a.jpg', 'c.jpg']);
+    expect(removeButtons(dom).map((b) => b.dataset.index)).toEqual(['0', '1']);
+
+    removeButtons(dom)[1].click();
+
+    expect(ctx._pendingFiles.map((f) => f.name)).toEqual(['a.jpg']);
+    expect(previewNames(dom)).toEqual(['a.jpg']);
+  });
+
+  test('removing the last file empties the preview', () => {
+    const { dom, ctx } = loadApp();
+    selectFiles(dom, ['a.jpg']);
+
+    removeButtons(dom)[0].click();
+
+    expect(ctx._pendingFiles).toEqual([]);
+    expect(dom.elements['file-preview'].innerHTML).toBe('');
+  });
+
+  test('a click in the preview outside a remove button removes nothing', () => {
+    const { dom, ctx } = loadApp();
+    selectFiles(dom, ['a.jpg', 'b.jpg']);
+
+    dom.elements['file-preview'].querySelector('.file-preview-item span').click();
+
+    expect(ctx._pendingFiles.map((f) => f.name)).toEqual(['a.jpg', 'b.jpg']);
+    expect(previewNames(dom)).toEqual(['a.jpg', 'b.jpg']);
+  });
+
+  test('choosing more files adds them to the ones already pending', () => {
+    const { dom, ctx } = loadApp();
+    selectFiles(dom, ['a.jpg']);
+    selectFiles(dom, ['b.jpg', 'c.jpg']);
+
+    expect(ctx._pendingFiles.map((f) => f.name)).toEqual(['a.jpg', 'b.jpg', 'c.jpg']);
+    expect(previewNames(dom)).toEqual(['a.jpg', 'b.jpg', 'c.jpg']);
   });
 
   test('empty text and no files is rejected', async () => {

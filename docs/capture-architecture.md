@@ -52,9 +52,13 @@ The file picker is not restricted to images — users can attach any file type. 
 
 ### Error message mapping
 Browser errors like `"Failed to fetch"` are cryptic. The app maps known patterns to user-friendly messages:
+- Offline (`navigator.onLine` false) → "no internet connection", whatever the error says (the same wording as the not-signed-in check)
+- `/network/i`, or a whole-word, case-sensitive `Load failed` (Safari; it arrives wrapped, e.g. "Upload failed: Load failed") → "check your internet connection". Checked before fetch: Firefox's "NetworkError when attempting to fetch resource." matches both. The capital L and word boundary keep upload.js's own "Upload failed: ..." errors out
 - `/fetch/i` → "can't find the file, please try again"
-- `/network/i` → "check your internet connection"
 - Everything else passes through as-is
+
+### File list is frozen while uploading
+While a capture is uploading, the attach button is disabled and the × remove buttons and file-input changes are ignored: `uploadCapture()` already has the list, so a file removed mid-upload would still be sent, and one added mid-upload would be cleared unsent on success.
 
 ## Database Schema
 

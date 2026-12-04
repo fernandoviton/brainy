@@ -13,6 +13,7 @@ var filePreview = document.getElementById('file-preview');
 var resizeStatus = document.getElementById('resize-status');
 
 var _pendingFiles = [];
+var _doneTimer = null;
 
 function showStatus(message, className) {
   statusMsg.textContent = message;
@@ -21,7 +22,9 @@ function showStatus(message, className) {
 
 function resetButton() {
   captureBtn.disabled = false;
+  attachBtn.disabled = false;
   captureBtn.textContent = 'Capture';
+  captureBtn.className = '';
 }
 
 db.auth.onAuthStateChange(function (event, session) {
@@ -64,12 +67,21 @@ function _renderPreview() {
   filePreview.innerHTML = html;
 }
 
+// While uploading (capture button disabled) the file list was already handed
+// to uploadCapture, so it must not change until the upload ends.
 function _removeFile(index) {
+  if (captureBtn.disabled) return;
   _pendingFiles.splice(index, 1);
   _renderPreview();
 }
 
+filePreview.addEventListener('click', function (e) {
+  var btn = e.target.closest('.remove-file');
+  if (btn) _removeFile(Number(btn.getAttribute('data-index')));
+});
+
 fileInput.addEventListener('change', function () {
+  if (captureBtn.disabled) return;
   for (var i = 0; i < fileInput.files.length; i++) {
     _pendingFiles.push(fileInput.files[i]);
   }
@@ -81,7 +93,11 @@ captureForm.addEventListener('submit', function (e) {
   var text = document.getElementById('capture-text').value.trim();
   if (!text && _pendingFiles.length === 0) return;
 
+  // A success within the last 1.5 s left a timer that would relabel this submit.
+  clearTimeout(_doneTimer);
+  captureBtn.className = '';
   captureBtn.disabled = true;
+  attachBtn.disabled = true;
   captureBtn.textContent = _pendingFiles.length > 0 ? 'Uploading...' : 'Capturing...';
   statusMsg.textContent = '';
   statusMsg.className = '';
@@ -109,17 +125,22 @@ captureForm.addEventListener('submit', function (e) {
         captureBtn.textContent = '\u2713 Done!';
         captureBtn.className = 'btn-success';
         captureBtn.disabled = false;
-        setTimeout(function () {
-          captureBtn.textContent = 'Capture';
-          captureBtn.className = '';
-        }, 1500);
+        attachBtn.disabled = false;
+        _doneTimer = setTimeout(resetButton, 1500);
       });
   }).catch(function (err) {
     var msg = err.message;
-    if (msg.match(/fetch/i)) {
-      msg = "can't find the file, please try again";
-    } else if (msg.match(/network/i)) {
+    // Offline first, in the not-signed-in guard's words. Then network before
+    // fetch: Firefox's "NetworkError when attempting to fetch resource."
+    // mentions both. Safari's network error is "Load failed", which reaches us
+    // wrapped ("Upload failed: Load failed", "Capture failed: TypeError: Load
+    // failed"); the capital L and word boundary keep "Upload failed: ..." out.
+    if (!navigator.onLine) {
+      msg = 'no internet connection';
+    } else if (msg.match(/network/i) || /\bLoad failed\b/.test(msg)) {
       msg = 'check your internet connection';
+    } else if (msg.match(/fetch/i)) {
+      msg = "can't find the file, please try again";
     }
     showStatus('Capture failed: ' + msg, 'status-error');
     resetButton();
