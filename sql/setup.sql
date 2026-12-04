@@ -667,11 +667,15 @@ $$;
 -- knowledge entries use), not links. Rules, enforced here:
 --   * the kind is one of brainy_event_kinds (BRE01);
 --   * a job names its vendor, a purchase its vendor and amount (BRE02/03);
---   * nothing is dated in the future (BRE04);
+--   * nothing is dated in the future (BRE04), or paid before it happened (BRE11);
 --   * once recorded, only the payment fields and storage_path change (BRE05):
 --     a wrong event is deleted and recorded again;
+--   * a title (BRE08) and a date (BRE09); amounts with at most 2 decimals,
+--     under 10 billion (BRE10); storage_path in the user's folder (BRE12);
+--   * source 'todo' only from brainy_complete_todo (BRE13);
 --   * an event's source + source_ref + kind is recorded once per user;
---   * TODOs and archive rows link only to their user's own events (BRE07).
+--   * TODOs and archive rows link only to their user's own events, and an
+--     event only to its user's own rule (BRE07).
 -- See sql/SCHEMA.md (Events) and docs/structured-storage-design.md.
 ----------------------------------------------------------------------
 
@@ -712,13 +716,13 @@ create table if not exists brainy_events (
   asset text,
   knowledge_path text,
   recurrence_id uuid references brainy_recurrences(id),
-  amount numeric(12, 2),
+  amount numeric,
   reference text,
   paid_on date,
-  paid_amount numeric(12, 2),
+  paid_amount numeric,
   payment_ref text,
   details jsonb check (details is null or jsonb_typeof(details) = 'object'),
-  source text not null default 'manual' check (source in ('todo', 'email', 'manual', 'import')),
+  source text not null default 'manual',
   source_ref text,
   storage_path text,
   created_at timestamptz default now(),
@@ -727,6 +731,17 @@ create table if not exists brainy_events (
   constraint brainy_event_paid_needs_paid_on
     check (paid_on is not null or (paid_amount is null and payment_ref is null))
 );
+
+-- Amounts are plain numeric so the trigger sees what was given (numeric(12,2)
+-- would round 12.345 silently before it). Widening is a no-op once done.
+alter table brainy_events alter column amount type numeric;
+alter table brainy_events alter column paid_amount type numeric;
+
+-- Where it came from: todo (brainy_complete_todo, source_ref = the archive
+-- row), email (the Gmail message ID), capture (the capture id), manual, import.
+alter table brainy_events drop constraint if exists brainy_events_source_check;
+alter table brainy_events add constraint brainy_events_source_check
+  check (source in ('todo', 'email', 'capture', 'manual', 'import'));
 
 -- Nothing is recorded twice from the same source (an email, an archive row).
 -- Per kind, so one invoice email can carry a job and a purchase.
@@ -779,11 +794,15 @@ as $$
 declare
   latest date := brainy_latest_today();
   editable text[] := array['paid_on', 'paid_amount', 'payment_ref', 'storage_path', 'updated_at'];
+  col text;
+  val numeric;
 begin
+  new.title := nullif(btrim(new.title), '');
   new.vendor := nullif(btrim(new.vendor), '');
   new.asset := nullif(btrim(new.asset), '');
   new.reference := nullif(btrim(new.reference), '');
   new.knowledge_path := nullif(btrim(new.knowledge_path), '');
+  new.storage_path := nullif(btrim(new.storage_path), '');
 
   if tg_op = 'UPDATE' and (to_jsonb(new) - editable) is distinct from (to_jsonb(old) - editable) then
     raise exception 'Event "%" can''t be changed once recorded (only paid_on, paid_amount, payment_ref and storage_path can)', old.title
@@ -792,6 +811,14 @@ begin
                    left(old.id::text, 8) || ', then event record.';
   end if;
 
+  if new.title is null then
+    raise exception 'An event needs a title'
+      using errcode = 'BRE08', hint = 'Say what happened, written for the history ("Replaced crawlspace condensate pump").';
+  end if;
+  if new.occurred_on is null then
+    raise exception 'An event needs a date (occurred_on)'
+      using errcode = 'BRE09', hint = 'The date it happened, YYYY-MM-DD.';
+  end if;
   if not exists (select 1 from brainy_event_kinds where kind = new.kind) then
     raise exception 'Unknown event kind "%"', coalesce(new.kind, 'null')
       using errcode = 'BRE01',
@@ -807,6 +834,13 @@ begin
     raise exception 'A purchase event needs an amount'
       using errcode = 'BRE03', hint = 'Pass the amount paid (negative for a refund or credit).';
   end if;
+  foreach col in array array['amount', 'paid_amount'] loop
+    val := case col when 'amount' then new.amount else new.paid_amount end;
+    if val is not null and (val <> round(val, 2) or abs(val) >= 10000000000) then
+      raise exception 'Event % % must have at most 2 decimals and be under 10 billion', col, val
+        using errcode = 'BRE10', hint = 'Dollars and cents (at most 2 decimals), e.g. 412.00; negative for a credit.';
+    end if;
+  end loop;
   if tg_op = 'INSERT' and new.occurred_on > latest then
     raise exception 'Event date % is in the future', new.occurred_on
       using errcode = 'BRE04',
@@ -816,6 +850,26 @@ begin
     raise exception 'Payment date % is in the future', new.paid_on
       using errcode = 'BRE04',
             hint = 'Record the payment once it is made; until then, paying it is a TODO.';
+  end if;
+  if new.paid_on < new.occurred_on and (tg_op = 'INSERT' or new.paid_on is distinct from old.paid_on) then
+    raise exception 'Payment date % is before the event (%)', new.paid_on, new.occurred_on
+      using errcode = 'BRE11', hint = 'Check both dates: an event is paid on or after the day it happened.';
+  end if;
+  if new.storage_path is not null and left(new.storage_path, 37) <> new.user_id::text || '/'
+     and (tg_op = 'INSERT' or new.storage_path is distinct from old.storage_path) then
+    raise exception 'storage_path "%" is not in your folder of brainy_files', new.storage_path
+      using errcode = 'BRE12', hint = 'A file in brainy_files under ' || new.user_id::text || '/.';
+  end if;
+  if tg_op = 'INSERT' and new.source = 'todo'
+     and coalesce(current_setting('brainy.recording_completion_event', true), '') <> 'on' then
+    raise exception 'Source "todo" is only for an event recorded while completing a TODO'
+      using errcode = 'BRE13',
+            hint = 'Use todo complete <name> --event-kind ... to record it with the completion, or another source.';
+  end if;
+  if tg_op = 'INSERT' and new.recurrence_id is not null
+     and not exists (select 1 from brainy_recurrences where id = new.recurrence_id and user_id = new.user_id) then
+    raise exception 'Recurrence % not found', new.recurrence_id
+      using errcode = 'BRE07', hint = 'An event can only name one of your own rules (recurrence list).';
   end if;
   return new;
 end;
@@ -937,7 +991,14 @@ begin
   -- 0. The event, first, so the archive row can link to it. Its rules (the
   -- trigger) roll the whole completion back.
   if p_event is not null then
-    e := jsonb_populate_record(null::brainy_events, p_event);
+    begin
+      e := jsonb_populate_record(null::brainy_events, p_event);
+    exception when data_exception then
+      raise exception 'Bad event field: %', sqlerrm
+        using errcode = 'BRE09',
+              hint = 'Dates are YYYY-MM-DD (occurred_on, paid_on) and amounts numbers (amount, paid_amount).';
+    end;
+    perform set_config('brainy.recording_completion_event', 'on', true);
     insert into brainy_events (
       user_id, kind, occurred_on, title, notes, vendor, asset, knowledge_path, recurrence_id,
       amount, reference, paid_on, paid_amount, payment_ref, details, source, source_ref, storage_path
@@ -947,6 +1008,7 @@ begin
       'todo', arch_id::text, e.storage_path
     )
     returning id into ev_id;
+    perform set_config('brainy.recording_completion_event', '', true);
   end if;
 
   summary_text := coalesce(nullif(btrim(p_summary), ''),
@@ -1338,6 +1400,13 @@ revoke all on table brainy_scheduled_jobs from anon;
 revoke all on table brainy_job_runs from anon;
 revoke all on table brainy_run_events from anon;
 revoke all on table brainy_scheduler_state from anon;
+
+-- TRUNCATE skips RLS (and cascades to linked tables), so no signed-in user
+-- may hold it. PostgREST never sends it.
+revoke truncate on table brainy_todos, brainy_todo_collateral, brainy_knowledge, brainy_knowledge_attachments,
+  brainy_archive_entries, brainy_archive_summaries, brainy_recurrences, brainy_event_kinds, brainy_events,
+  brainy_captures, brainy_capture_media, brainy_scheduled_jobs, brainy_job_runs, brainy_run_events,
+  brainy_scheduler_state from authenticated;
 
 ----------------------------------------------------------------------
 -- Storage bucket for binary files

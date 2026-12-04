@@ -49,7 +49,8 @@ class PgError extends Error {
   }
 }
 
-async function startDb() {
+// `setupSql` replaces sql/setup.sql (e.g. an older schema, to test upgrades).
+async function startDb({ setupSql = SETUP_SQL } = {}) {
   const child = fork(path.join(__dirname, 'pg-worker.js'), [], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
   const pending = new Map();
   let nextId = 0;
@@ -102,7 +103,7 @@ async function startDb() {
 
   try {
     await send('exec', BOOTSTRAP);
-    await send('exec', SETUP_SQL);
+    await send('exec', setupSql);
   } catch (err) {
     // The suite's afterAll never gets a db to close, and a live worker would
     // keep Jest from exiting: a broken setup.sql must fail, not hang.

@@ -125,6 +125,14 @@ describe('sql/setup.sql: no anonymous access', () => {
     expect(rows.map((r) => r.table_name).sort()).toEqual([...GLOBAL_TABLES].sort());
   });
 
+  // TRUNCATE skips RLS (and cascades), so a signed-in user holding it could
+  // empty a table for everyone. PostgREST never sends it; nobody needs it.
+  test.each(tables)('signed-in users cannot truncate %s', async (table) => {
+    const [{ can }] = await db.query(`select has_table_privilege('authenticated', $1, 'truncate') as can`, [table]);
+    expect(can).toBe(false);
+    await expect(alice.query(`truncate ${table} cascade`)).rejects.toThrow(/permission denied/);
+  });
+
   test('anon holds no privilege on any view', async () => {
     for (const view of catalog.views) {
       expect({ view, privileges: await anonRelationPrivileges(view) }).toEqual({ view, privileges: [] });
