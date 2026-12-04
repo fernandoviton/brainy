@@ -12,6 +12,7 @@ const mockStorage = {
   completeTodo: jest.fn(),
   listKnowledge: jest.fn(),
   getKnowledge: jest.fn(),
+  searchKnowledge: jest.fn(),
   upsertKnowledge: jest.fn(),
   checkIntegrity: jest.fn(),
   promoteScheduled: jest.fn(),

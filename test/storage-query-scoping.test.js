@@ -164,6 +164,7 @@ describe('user scoping', () => {
     ['deleteTodo', 'deleteTodo', () => storage.deleteTodo('gamma')],
     ['listKnowledge', 'listKnowledge', () => storage.listKnowledge('home/')],
     ['getKnowledge', 'getKnowledge', () => storage.getKnowledge('home/a.md')],
+    ['searchKnowledge', 'searchKnowledge', () => storage.searchKnowledge('body', { prefix: 'home/', limit: 5 })],
     ['upsertKnowledge (existing, --if-version)', 'upsertKnowledge', () => storage.upsertKnowledge({ path: 'home/a.md', content: 'new', ifVersion: 'v1' })],
     ['upsertKnowledge (new)', 'upsertKnowledge', () => storage.upsertKnowledge({ path: 'home/new.md', content: 'new' })],
     ['exportAll', 'exportAll', () => storage.exportAll()],
@@ -403,6 +404,11 @@ describe('collateral queries', () => {
 describe('knowledge queries', () => {
   test('listKnowledge(prefix) lists only entries that start with the prefix', async () => {
     expect((await storage.listKnowledge('home/')).map((k) => k.path)).toEqual(['home/a.md', 'home/b.md']);
+  });
+
+  test('searchKnowledge finds only the user\'s entries containing every word', async () => {
+    expect((await storage.searchKnowledge('BODY a')).map((k) => k.path)).toEqual(['archive/home/d.md', 'home/a.md']);
+    expect((await storage.searchKnowledge('body', { prefix: 'home/' })).map((k) => k.path)).toEqual(['home/a.md', 'home/b.md']);
   });
 
   test('getKnowledge reads the named entry', async () => {

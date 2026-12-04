@@ -258,6 +258,52 @@ async function listKnowledge(prefix) {
   }));
 }
 
+// A user's word as a literal piece of a LIKE pattern: Postgres's default LIKE
+// escape is a backslash, so `\\`, `%` and `_` get one. PostgREST rewrites every
+// `*` in a like/ilike value to `%` and has no escape for it, so a `*` becomes
+// `_` (any single character): the closest literal-ish match available.
+function likeLiteral(text) {
+  return text.replace(/[\\%_]/g, '\\$&').replace(/\*/g, '_');
+}
+
+// A value inside a PostgREST logic tree (`.or('a.ilike.<value>,...')`). Commas,
+// parentheses, dots and quotes are reserved there, so the value is always
+// double-quoted, with `"` and `\\` backslash-escaped inside the quotes.
+function quoteFilterValue(value) {
+  return `"${value.replace(/[\\"]/g, '\\$&')}"`;
+}
+
+const KNOWLEDGE_SEARCH_FIELDS = ['path', 'summary', 'content'];
+
+// Knowledge entries containing every word of `query` (split on whitespace),
+// case-insensitively, each word in any of path / summary / content. One .or()
+// per word; PostgREST ANDs separate or= parameters. Ordered by path.
+async function searchKnowledge(query, { prefix, limit } = {}) {
+  const words = String(query || '').split(/\s+/).filter(Boolean);
+  if (!words.length) throw new Error('searchKnowledge needs at least one word to search for');
+  const userId = await getUserId();
+  let q = supabase
+    .from('brainy_knowledge')
+    .select('path, topic, summary, updated_at')
+    .eq('user_id', userId);
+  for (const word of words) {
+    const pattern = quoteFilterValue(`%${likeLiteral(word)}%`);
+    q = q.or(KNOWLEDGE_SEARCH_FIELDS.map((field) => `${field}.ilike.${pattern}`).join(','));
+  }
+  if (prefix) q = q.like('path', `${likeLiteral(prefix)}%`);
+  q = q.order('path');
+  if (limit) q = q.limit(limit);
+
+  const { data, error } = await q;
+  if (error) throw error;
+  return data.map((row) => ({
+    path: row.path,
+    topic: row.topic || '',
+    summary: row.summary || '',
+    updated_at: row.updated_at || null,
+  }));
+}
+
 async function getKnowledge(knowledgePath) {
   const userId = await getUserId();
   const { data, error } = await supabase
@@ -1410,6 +1456,7 @@ module.exports = {
   completeTodo,
   listKnowledge,
   getKnowledge,
+  searchKnowledge,
   upsertKnowledge,
   exportAll,
   checkIntegrity,

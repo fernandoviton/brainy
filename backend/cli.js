@@ -15,7 +15,7 @@ const HELP = {
 Resources:
   todo                 Manage TODOs (CRUD, archive, collateral)
   capture              Manage captures (list, get, media, process, delete)
-  knowledge            Manage knowledge entries (list, get, upsert)
+  knowledge            Manage knowledge entries (list, get, search, upsert)
   recurrence           Manage recurring TODO rules (create, list, get, update, stop, history)
   check-integrity      Run data integrity checks
   promote-scheduled    Promote scheduled TODOs whose date has arrived
@@ -119,6 +119,10 @@ Actions:
   list [--prefix <path>]       List knowledge entries, optionally filtered by path prefix
   get <path>                   Get knowledge content
   get <path> --out <file>      Write the exact body to a file and print its version (for editing)
+  search <text> [--prefix <path>] [--limit <n>]
+                               Entries whose path, summary or content contain every word
+                               of <text> (case-insensitive, any order, each word in any
+                               field). Several words, quoted or not, are one query.
   upsert <path> --file <path>  Create or update knowledge from a file (UTF-8; UTF-16 with a BOM is decoded)
   upsert <path> --stdin        Create or update knowledge via stdin (guarded against '?' corruption)
            [--topic <t>] [--summary <s>] [--if-version <v>]
@@ -336,6 +340,10 @@ const FLAG_SPEC = {
   knowledge: {
     list: { flags: ['prefix'], maxPositional: 2, usage: 'knowledge list [--prefix <path>]' },
     get: { flags: ['path', 'out'], maxPositional: 3, usage: 'knowledge get <path> [--out <file>]' },
+    // Every word after `search` is part of the query, so there is no surplus
+    // positional to report (and none that could be a forgotten flag's value:
+    // an extra word only narrows a read-only search).
+    search: { flags: ['prefix', 'limit'], maxPositional: Infinity, usage: 'knowledge search <text> [--prefix <path>] [--limit <n>]' },
     upsert: {
       flags: ['path', 'topic', 'summary', 'file', 'stdin', 'ifVersion'],
       maxPositional: 3,
@@ -1723,6 +1731,32 @@ async function main() {
         } else {
           output(result, format);
           if (attachments.length) console.log(`\nAttachments: ${attachments.join(', ')}`);
+        }
+      } else if (action === 'search') {
+        const text = rest.join(' ').trim();
+        if (!text) {
+          console.error(
+            'knowledge search: give the text to search for\n' +
+            'Usage: knowledge search <text> [--prefix <path>] [--limit <n>]',
+          );
+          process.exit(1);
+        }
+        let limit;
+        if (args.limit !== undefined) {
+          if (!/^\d+$/.test(args.limit) || Number(args.limit) < 1) {
+            console.error(`knowledge search: --limit must be a positive whole number (got "${args.limit}")`);
+            process.exit(1);
+          }
+          limit = Number(args.limit);
+        }
+        const prefix = args.prefix || undefined;
+        const rows = await storage.searchKnowledge(text, { prefix, limit });
+        if (format === 'json') {
+          output(rows, format);
+        } else if (!rows.length) {
+          console.log(`No knowledge entries match "${text}"${prefix ? ` under ${prefix}` : ''}`);
+        } else {
+          for (const r of rows) console.log(`  ${r.path}${r.summary ? ` — ${r.summary}` : ''}`);
         }
       } else if (action === 'upsert') {
         const upsertPath = rest[0] || args.path;

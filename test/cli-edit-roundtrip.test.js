@@ -10,7 +10,7 @@ const mockStorage = {
   listCaptures: jest.fn(), resolveCaptureId: jest.fn(), getCapture: jest.fn(), processCapture: jest.fn(),
   downloadMedia: jest.fn(), uploadCaptureMedia: jest.fn(), listTodos: jest.fn(), getTodo: jest.fn(),
   createTodo: jest.fn(), updateTodo: jest.fn(), deleteTodo: jest.fn(), archiveTodo: jest.fn(),
-  listKnowledge: jest.fn(), getKnowledge: jest.fn(), upsertKnowledge: jest.fn(), checkIntegrity: jest.fn(),
+  listKnowledge: jest.fn(), getKnowledge: jest.fn(), searchKnowledge: jest.fn(), upsertKnowledge: jest.fn(), checkIntegrity: jest.fn(),
   promoteScheduled: jest.fn(), listCollateral: jest.fn(), addCollateral: jest.fn(), removeCollateral: jest.fn(),
   getCollateral: jest.fn(), listKnowledgeAttachments: jest.fn(), addKnowledgeAttachment: jest.fn(),
   removeKnowledgeAttachment: jest.fn(), getKnowledgeAttachment: jest.fn(), recordRunEvent: jest.fn(),

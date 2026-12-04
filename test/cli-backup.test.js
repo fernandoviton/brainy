@@ -17,6 +17,7 @@ const mockStorage = {
   archiveTodo: jest.fn(),
   listKnowledge: jest.fn(),
   getKnowledge: jest.fn(),
+  searchKnowledge: jest.fn(),
   upsertKnowledge: jest.fn(),
   exportAll: jest.fn(),
   checkIntegrity: jest.fn(),

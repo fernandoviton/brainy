@@ -47,3 +47,80 @@ test.each([
 test('throws on a query with no operation', async () => {
   await expect(db().from('t').single()).rejects.toThrow(/no operation/);
 });
+
+// like/ilike follow PostgREST + Postgres: `*` and `%` match any run, `_` one
+// character, and a backslash makes the next character literal.
+describe('like / ilike patterns', () => {
+  const words = () => createFakeDb({
+    t: [
+      { id: '1', name: 'Bright Plumbing' },
+      { id: '2', name: '100% done' },
+      { id: '3', name: '1000 done' },
+      { id: '4', name: 'a_b' },
+      { id: '5', name: 'axb' },
+      { id: '6', name: 'C:\\x' },
+    ],
+  });
+  const names = async (q) => (await q).data.map((r) => r.id);
+
+  test('ilike is case-insensitive, like is not', async () => {
+    expect(await names(words().from('t').select('id').ilike('name', '%bright%'))).toEqual(['1']);
+    expect(await names(words().from('t').select('id').like('name', '%bright%'))).toEqual([]);
+  });
+
+  test('* is a wildcard like %', async () => {
+    expect(await names(words().from('t').select('id').ilike('name', '*plumb*'))).toEqual(['1']);
+  });
+
+  test('a backslash makes %, _ and \\ literal', async () => {
+    expect(await names(words().from('t').select('id').like('name', '%0\\%%'))).toEqual(['2']);
+    expect(await names(words().from('t').select('id').like('name', 'a\\_b'))).toEqual(['4']);
+    expect(await names(words().from('t').select('id').like('name', 'a_b'))).toEqual(['4', '5']);
+    expect(await names(words().from('t').select('id').like('name', '%:\\\\%'))).toEqual(['6']);
+  });
+});
+
+// .or() takes a PostgREST logic-tree string; the fake parses it the way
+// PostgREST does, so a value that needed quoting and didn't get it fails here.
+describe('.or() filter strings', () => {
+  const d = () => createFakeDb({
+    t: [
+      { id: '1', user_id: 'u', name: 'alpha', note: 'x, (y)' },
+      { id: '2', user_id: 'u', name: 'beta', note: 'say "hi"' },
+      { id: '3', user_id: 'v', name: 'alpha', note: null },
+    ],
+  });
+  const ids = async (q) => (await q).data.map((r) => r.id);
+
+  test('matches a row when any condition holds, ANDed with the other filters', async () => {
+    expect(await ids(d().from('t').select('id').eq('user_id', 'u').or('name.eq.alpha,name.eq.beta'))).toEqual(['1', '2']);
+    expect(await ids(d().from('t').select('id').or('name.eq.alpha,note.ilike.*HI*'))).toEqual(['1', '2', '3']);
+  });
+
+  test('two .or() calls are ANDed', async () => {
+    expect(await ids(d().from('t').select('id').or('name.eq.alpha,name.eq.beta').or('note.ilike."*(y)*"'))).toEqual(['1']);
+  });
+
+  test('double-quoted values may hold reserved characters, with \\" and \\\\ escapes', async () => {
+    expect(await ids(d().from('t').select('id').or('note.eq."x, (y)"'))).toEqual(['1']);
+    expect(await ids(d().from('t').select('id').or('note.ilike."%\\"hi\\"%"'))).toEqual(['2']);
+  });
+
+  test('records the parsed conditions as an or filter', async () => {
+    const db = d();
+    await db.from('t').select('id').or('name.eq.alpha,note.ilike."%a,b%"');
+    expect(db.queries[0].filters).toEqual([['or', [['eq', 'name', 'alpha'], ['ilike', 'note', '%a,b%']]]]);
+  });
+
+  test.each([
+    ['an unquoted value with a reserved character', 'note.eq.x(y)'],
+    ['an unquoted value with a double quote', 'note.eq.a"b'],
+    ['an unterminated quote', 'note.eq."abc'],
+    ['an unknown column', 'nmae.eq.a'],
+    ['an unsupported operator', 'name.fts.a'],
+    ['a missing operator', 'name'],
+    ['trailing text after a quoted value', 'note.eq."a"b'],
+  ])('throws on %s', (_what, filter) => {
+    expect(() => d().from('t').select('id').or(filter)).toThrow(/fake-db/);
+  });
+});

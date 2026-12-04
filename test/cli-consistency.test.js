@@ -42,6 +42,7 @@ const mockStorage = {
   upcoming: jest.fn(),
   listKnowledge: jest.fn(),
   getKnowledge: jest.fn(),
+  searchKnowledge: jest.fn(),
   upsertKnowledge: jest.fn(),
   exportAll: jest.fn(),
   checkIntegrity: jest.fn(),
@@ -141,6 +142,7 @@ beforeEach(() => {
   mockStorage.removeCollateral.mockResolvedValue({ filename: 'f.md', removed: true });
   mockStorage.getCollateral.mockResolvedValue({ filename: 'f.md', content_type: 'text/markdown', text_content: 'x' });
   mockStorage.listKnowledge.mockResolvedValue([{ path: 'a.md', topic: 'A', summary: 's' }]);
+  mockStorage.searchKnowledge.mockResolvedValue([{ path: 'a.md', topic: 'A', summary: 's', updated_at: 'v1' }]);
   mockStorage.listKnowledgeAttachments.mockResolvedValue([{ filename: 'f.pdf', content_type: 'application/pdf' }]);
   mockStorage.addKnowledgeAttachment.mockResolvedValue({ filename: 'f.pdf', content_type: 'application/pdf', replaced: false });
   mockStorage.removeKnowledgeAttachment.mockResolvedValue({ filename: 'f.pdf', removed: true });
@@ -188,6 +190,7 @@ const ALL_COMMANDS = [
   ['capture delete', ['capture', 'delete', 'i']],
   ['knowledge list', ['knowledge', 'list']],
   ['knowledge get', ['knowledge', 'get', 'a.md']],
+  ['knowledge search', ['knowledge', 'search', 'pump']],
   ['knowledge attachment list', ['knowledge', 'attachment', 'list', 'a.md']],
   ['knowledge attachment add', ['knowledge', 'attachment', 'add', 'a.md', '/p/f.pdf']],
   ['knowledge attachment get', ['knowledge', 'attachment', 'get', 'a.md', 'f.pdf']],
@@ -435,6 +438,7 @@ describe('AXIS 9: --format json emits parseable JSON on documented commands', ()
     ['capture media', ['capture', 'media', 'i', '--format', 'json']],
     ['knowledge list', ['knowledge', 'list', '--format', 'json']],
     ['knowledge get', ['knowledge', 'get', 'a.md', '--format', 'json']],
+    ['knowledge search', ['knowledge', 'search', 'pump', '--format', 'json']],
     ['knowledge attachment list', ['knowledge', 'attachment', 'list', 'a.md', '--format', 'json']],
     ['knowledge attachment get', ['knowledge', 'attachment', 'get', 'a.md', 'f.pdf', '--format', 'json']],
     ['check-integrity', ['check-integrity', '--format', 'json']],
@@ -582,6 +586,7 @@ describe('AXIS 7: missing required arguments are rejected locally', () => {
     ['capture process (no id)', ['capture', 'process']],
     ['capture delete (no id)', ['capture', 'delete']],
     ['knowledge get (no path)', ['knowledge', 'get']],
+    ['knowledge search (no text)', ['knowledge', 'search']],
     ['knowledge attachment list (no path)', ['knowledge', 'attachment', 'list']],
     ['knowledge attachment add (no file)', ['knowledge', 'attachment', 'add', 'a.md']],
     ['knowledge attachment get (no filename)', ['knowledge', 'attachment', 'get', 'a.md']],
@@ -797,6 +802,7 @@ describe('AXIS 10: --help works on every resource, action and utility', () => {
     ['capture get --help', ['capture', 'get', '--help']],
     ['knowledge --help', ['knowledge', '--help']],
     ['knowledge upsert --help', ['knowledge', 'upsert', '--help']],
+    ['knowledge search --help', ['knowledge', 'search', '--help']],
     ['check-integrity --help', ['check-integrity', '--help']],
     ['promote-scheduled --help', ['promote-scheduled', '--help']],
     ['backup --help', ['backup', '--help']],

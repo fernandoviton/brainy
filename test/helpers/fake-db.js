@@ -31,23 +31,78 @@
  * Known gaps (nothing relies on them today; extend the fake if you need them):
  * - Inserted rows get no database defaults (created_at, status, ...): unset = null.
  * - upsert accepts any column as onConflict, not just a unique one.
- * - like has no `*` wildcard; eq compares strictly (no type coercion).
+ * - like/ilike follow PostgREST + Postgres LIKE: `*` and `%` match any run,
+ *   `_` one character, and `\\` makes the next character literal.
+ * - .or() parses PostgREST's logic-tree string (`a.eq.x,b.ilike."%y%"`), with
+ *   double-quoted values and their \\" / \\\\ escapes, and throws on an
+ *   unquoted value holding a reserved character. Only flat lists of
+ *   eq/neq/like/ilike conditions are supported (no nested and()/or()).
+ * - eq compares strictly (no type coercion).
  * - A second .select() on the same query keeps the first column list.
  * - .not(col, 'in', ...) is unsupported (the real client wants a '(a,b)' string).
  */
 
-const FILTERS = ['eq', 'neq', 'in', 'is', 'like', 'lte', 'gte', 'lt', 'gt'];
+const FILTERS = ['eq', 'neq', 'in', 'is', 'like', 'ilike', 'lte', 'gte', 'lt', 'gt'];
+const OR_OPS = ['eq', 'neq', 'like', 'ilike'];
 
-function matchesLike(value, pattern) {
+// Postgres LIKE with its default escape character (backslash). PostgREST first
+// turns every `*` in a like/ilike value into `%`.
+function matchesLike(value, pattern, caseInsensitive = false) {
   if (value === null || value === undefined) return false;
-  const re = new RegExp(
-    `^${pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/%/g, '.*').replace(/_/g, '.')}$`,
-    's',
-  );
-  return re.test(String(value));
+  let re = '';
+  const chars = [...pattern.replace(/\*/g, '%')];
+  for (let i = 0; i < chars.length; i++) {
+    const c = chars[i];
+    if (c === '\\') {
+      i++;
+      if (i < chars.length) re += chars[i].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    } else if (c === '%') re += '.*';
+    else if (c === '_') re += '.';
+    else re += c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+  return new RegExp(`^${re}$`, caseInsensitive ? 'si' : 's').test(String(value));
+}
+
+// PostgREST's `or=(...)` logic tree, flat form only: comma-separated
+// `column.operator.value` conditions. A value is either bare (no reserved
+// character: , ( ) ") or double-quoted, where \\x stands for x.
+function parseOrFilter(text) {
+  const conditions = [];
+  let i = 0;
+  const fail = (why) => { throw new Error(`fake-db: bad .or() filter "${text}": ${why}`); };
+  while (i <= text.length) {
+    const head = /^([A-Za-z_][A-Za-z0-9_]*)\.([a-z]+)\./.exec(text.slice(i));
+    if (!head) fail(`expected column.operator.value at offset ${i}`);
+    const [, col, op] = head;
+    i += head[0].length;
+    let value = '';
+    if (text[i] === '"') {
+      i++;
+      for (;;) {
+        if (i >= text.length) fail('unterminated double quote');
+        const c = text[i];
+        if (c === '\\') { if (i + 1 >= text.length) fail('dangling backslash'); value += text[i + 1]; i += 2; continue; }
+        if (c === '"') { i++; break; }
+        value += c;
+        i++;
+      }
+      if (i < text.length && text[i] !== ',') fail(`text after a quoted value at offset ${i}`);
+    } else {
+      const end = text.indexOf(',', i);
+      value = end === -1 ? text.slice(i) : text.slice(i, end);
+      if (/[()"]/.test(value)) fail(`unquoted value "${value}" holds a reserved character; double-quote it`);
+      i += value.length;
+    }
+    conditions.push([op, col, value]);
+    if (i >= text.length) break;
+    i++; // the comma
+  }
+  return conditions;
 }
 
 function test(row, [op, col, a, b]) {
+  // .or('a.eq.x,b.ilike.y') is stored as ['or', [[op, col, value], ...]]: any condition
+  if (op === 'or') return col.some((cond) => test(row, cond));
   const v = row[col];
   const isNull = v === null || v === undefined;
   switch (op) {
@@ -56,6 +111,7 @@ function test(row, [op, col, a, b]) {
     case 'in': return !isNull && a.includes(v);
     case 'is': return a === null ? isNull : v === a;
     case 'like': return matchesLike(v, a);
+    case 'ilike': return matchesLike(v, a, true);
     case 'lte': return !isNull && v <= a;
     case 'gte': return !isNull && v >= a;
     case 'lt': return !isNull && v < a;
@@ -242,6 +298,20 @@ function createFakeDb(seed = {}, { columns = {} } = {}) {
         return b;
       },
       not: (col, op, value) => addFilter(['not', col, op, value]),
+      or(filters, opts) {
+        checkOptions('or()', opts, []);
+        if (!['select', 'update', 'delete'].includes(q.op)) {
+          throw new Error(`fake-db: .or() on ${table} ${q.op === null ? 'before select/update/delete' : `after ${q.op}()`}`);
+        }
+        if (typeof filters !== 'string') throw new Error('fake-db: .or() takes a PostgREST filter string');
+        const conditions = parseOrFilter(filters);
+        for (const [op, col] of conditions) {
+          if (!OR_OPS.includes(op)) throw new Error(`fake-db: unsupported operator ${op} in .or()`);
+          checkColumn(table, col, `.or() on ${table}`);
+        }
+        q.filters.push(['or', conditions]);
+        return b;
+      },
       single: () => Promise.resolve().then(() => run(q, 'single')),
       maybeSingle: () => Promise.resolve().then(() => run(q, 'maybeSingle')),
       then: (resolve, reject) => Promise.resolve().then(() => run(q, 'many')).then(resolve, reject),

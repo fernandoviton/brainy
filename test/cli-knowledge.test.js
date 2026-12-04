@@ -13,6 +13,7 @@ const mockStorage = {
   archiveTodo: jest.fn(),
   listKnowledge: jest.fn(),
   getKnowledge: jest.fn(),
+  searchKnowledge: jest.fn(),
   upsertKnowledge: jest.fn(),
   checkIntegrity: jest.fn(),
   promoteScheduled: jest.fn(),
@@ -199,5 +200,91 @@ describe('knowledge error paths', () => {
     expect(errors).toEqual(['Unknown knowledge action: explode\n']);
     expect(output.join('\n')).toMatch(/^Usage: node backend\/cli\.js knowledge /);
     expect(storageCalls()).toEqual([]);
+  });
+});
+
+describe('knowledge search', () => {
+  const ROWS = [
+    { path: 'contractors/bright-plumbing.md', topic: 'bright-plumbing', summary: 'Plumber we use', updated_at: '2026-11-01T00:00:00Z' },
+    { path: 'home/hvac/condensate-pumps.md', topic: 'condensate-pumps', summary: '', updated_at: '2026-10-01T00:00:00Z' },
+  ];
+
+  test('passes the quoted query to storage and prints path — summary per match', async () => {
+    mockStorage.searchKnowledge.mockResolvedValue(ROWS);
+
+    const { output, exitCode } = await runCLI(['knowledge', 'search', 'Bright Plumbing']);
+
+    expect(exitCode).toBe(0);
+    expect(mockStorage.searchKnowledge).toHaveBeenCalledWith('Bright Plumbing', { prefix: undefined, limit: undefined });
+    expect(output).toEqual([
+      '  contractors/bright-plumbing.md — Plumber we use',
+      '  home/hvac/condensate-pumps.md',
+    ]);
+  });
+
+  test('several unquoted words are the same query as one quoted string', async () => {
+    mockStorage.searchKnowledge.mockResolvedValue([]);
+
+    const { exitCode } = await runCLI(['knowledge', 'search', 'Bright', 'Plumbing', 'pump']);
+
+    expect(exitCode).toBe(0);
+    expect(mockStorage.searchKnowledge).toHaveBeenCalledWith('Bright Plumbing pump', { prefix: undefined, limit: undefined });
+  });
+
+  test('--prefix and --limit are passed through', async () => {
+    mockStorage.searchKnowledge.mockResolvedValue([]);
+
+    const { exitCode } = await runCLI(['knowledge', 'search', 'pump', '--prefix', 'home/', '--limit=5']);
+
+    expect(exitCode).toBe(0);
+    expect(mockStorage.searchKnowledge).toHaveBeenCalledWith('pump', { prefix: 'home/', limit: 5 });
+  });
+
+  test('no match prints a line saying so and exits 0', async () => {
+    mockStorage.searchKnowledge.mockResolvedValue([]);
+
+    const { output, exitCode } = await runCLI(['knowledge', 'search', 'zebra', '--prefix', 'home/']);
+
+    expect(exitCode).toBe(0);
+    expect(output).toEqual(['No knowledge entries match "zebra" under home/']);
+  });
+
+  test('--format json prints the rows (an empty array when nothing matches)', async () => {
+    mockStorage.searchKnowledge.mockResolvedValue(ROWS);
+    const found = await runCLI(['knowledge', 'search', 'pump', '--format', 'json']);
+    expect(found.exitCode).toBe(0);
+    expect(JSON.parse(found.output.join('\n'))).toEqual(ROWS);
+
+    mockStorage.searchKnowledge.mockResolvedValue([]);
+    const none = await runCLI(['knowledge', 'search', 'zebra', '--format', 'json']);
+    expect(none.exitCode).toBe(0);
+    expect(JSON.parse(none.output.join('\n'))).toEqual([]);
+  });
+
+  test.each([
+    ['no query', ['knowledge', 'search']],
+    ['an empty query', ['knowledge', 'search', '']],
+    ['a whitespace-only query', ['knowledge', 'search', '  ', '\t']],
+  ])('%s exits 1 with a usage message and no storage call', async (_what, argv) => {
+    const { errors, exitCode } = await runCLI(argv);
+
+    expect(exitCode).toBe(1);
+    expect(errors.join('\n')).toMatch(/^knowledge search: give the text to search for\nUsage: knowledge search <text>/);
+    expect(mockStorage.searchKnowledge).not.toHaveBeenCalled();
+  });
+
+  test.each(['0', '-1', '2.5', 'ten'])('--limit %s exits 1 without a storage call', async (limit) => {
+    const { errors, exitCode } = await runCLI(['knowledge', 'search', 'pump', `--limit=${limit}`]);
+
+    expect(exitCode).toBe(1);
+    expect(errors.join('\n')).toMatch(new RegExp(`knowledge search: --limit must be a positive whole number \\(got "${limit.replace('.', '\\.')}"\\)`));
+    expect(mockStorage.searchKnowledge).not.toHaveBeenCalled();
+  });
+
+  test('knowledge help lists the search action', async () => {
+    const { output, exitCode } = await runCLI(['knowledge', '--help']);
+
+    expect(exitCode).toBe(0);
+    expect(output.join('\n')).toMatch(/search <text> \[--prefix <path>\] \[--limit <n>\]/);
   });
 });
