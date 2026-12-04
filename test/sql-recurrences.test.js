@@ -521,12 +521,7 @@ describe('row level security and grants', () => {
     expect(await upcoming(bob, { p_from: null, p_to: today })).toEqual([]);
   });
 
-  test('anon can neither read the tables nor run the functions', async () => {
-    const anon = db.as(null);
-    await expect(anon.query('select * from brainy_recurrences')).rejects.toThrow(/permission denied/);
-    await expect(complete(anon, { p_name: 'x' })).rejects.toThrow(/permission denied/);
-    await expect(upcoming(anon, { p_from: null, p_to: today })).rejects.toThrow(/permission denied/);
-  });
+  // anon's access to every table and function: test/schema-hardening.test.js.
 
   test('functions refuse to run without a signed-in user', async () => {
     await expect(db.query(`select brainy_complete_todo(p_name => 'x')`)).rejects.toThrow(/signed-in/);

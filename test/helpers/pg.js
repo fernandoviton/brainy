@@ -100,8 +100,15 @@ async function startDb() {
     close: () => send('close'),
   };
 
-  await send('exec', BOOTSTRAP);
-  await send('exec', SETUP_SQL);
+  try {
+    await send('exec', BOOTSTRAP);
+    await send('exec', SETUP_SQL);
+  } catch (err) {
+    // The suite's afterAll never gets a db to close, and a live worker would
+    // keep Jest from exiting: a broken setup.sql must fail, not hang.
+    child.kill();
+    throw err;
+  }
   return db;
 }
 

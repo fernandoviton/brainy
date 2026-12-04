@@ -1,4 +1,4 @@
-const { execFileSync } = require('child_process');
+const { execFileSync, spawnSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -13,6 +13,16 @@ function writeTempConfig(content) {
   fs.writeFileSync(tmp, content);
   return tmp;
 }
+
+// Exit code and stderr of a run that must fail.
+function runFailing(tmp) {
+  const r = spawnSync('node', [script, tmp], { encoding: 'utf8' });
+  fs.unlinkSync(tmp);
+  return { status: r.status, stdout: r.stdout, errors: r.stderr.split('\n').filter((l) => l.startsWith('ERROR: ')) };
+}
+
+const URL_ERROR = 'ERROR: SUPABASE_URL is empty after config injection.';
+const KEY_ERROR = 'ERROR: SUPABASE_PUBLISHABLE_KEY is empty after config injection.';
 
 describe('validate-config script', () => {
   test('passes when both values are set', () => {
@@ -34,8 +44,10 @@ describe('validate-config script', () => {
         SUPABASE_PUBLISHABLE_KEY: 'test-key',
       };
     `);
-    expect(() => execFileSync('node', [script, tmp], { encoding: 'utf8' })).toThrow();
-    fs.unlinkSync(tmp);
+    const { status, stdout, errors } = runFailing(tmp);
+    expect(status).toBe(1);
+    expect(errors).toEqual([URL_ERROR]);
+    expect(stdout).not.toContain('Config validation passed');
   });
 
   test('fails when SUPABASE_PUBLISHABLE_KEY is empty', () => {
@@ -45,8 +57,10 @@ describe('validate-config script', () => {
         SUPABASE_PUBLISHABLE_KEY: '',
       };
     `);
-    expect(() => execFileSync('node', [script, tmp], { encoding: 'utf8' })).toThrow();
-    fs.unlinkSync(tmp);
+    const { status, stdout, errors } = runFailing(tmp);
+    expect(status).toBe(1);
+    expect(errors).toEqual([KEY_ERROR]);
+    expect(stdout).not.toContain('Config validation passed');
   });
 
   test('fails when both values are empty', () => {
@@ -56,7 +70,9 @@ describe('validate-config script', () => {
         SUPABASE_PUBLISHABLE_KEY: '',
       };
     `);
-    expect(() => execFileSync('node', [script, tmp], { encoding: 'utf8' })).toThrow();
-    fs.unlinkSync(tmp);
+    const { status, stdout, errors } = runFailing(tmp);
+    expect(status).toBe(1);
+    expect(errors).toEqual([URL_ERROR, KEY_ERROR]);
+    expect(stdout).not.toContain('Config validation passed');
   });
 });

@@ -122,11 +122,6 @@ describe('app initialization', () => {
     expect(mockCreateClient).toHaveBeenCalledWith('https://test.supabase.co', 'test-key');
   });
 
-  test('registers auth state change listener', () => {
-    const { mockAuth } = loadApp();
-    expect(mockAuth.onAuthStateChange).toHaveBeenCalled();
-  });
-
   test('shows capture section when authenticated', () => {
     const { authCallback, dom } = loadApp();
     authCallback('SIGNED_IN', { user: { id: '123' } });
@@ -213,18 +208,26 @@ describe('form submission', () => {
     expect(mockFrom).not.toHaveBeenCalled();
   });
 
-  test('does not submit empty text with no files', async () => {
-    const { dom, mockUploadCapture } = loadApp();
-    dom.elements['capture-text'].value = '   ';
+  test('blank text with no files is ignored: nothing sent, button left alone, no page reload', async () => {
+    const { dom, ctx, mockAuth, mockUploadCapture } = loadApp();
+    dom.elements['capture-text'].value = ' \n  ';
+    dom.elements['capture-btn'].textContent = 'Capture';
+    expect(ctx._pendingFiles).toEqual([]);
+    const event = { preventDefault: jest.fn() };
 
-    const submitHandler = dom.listeners['capture-form:submit'];
-    submitHandler({ preventDefault: jest.fn() });
+    dom.listeners['capture-form:submit'](event);
+    expect(dom.elements['capture-btn'].disabled).toBe(false);
+    expect(dom.elements['capture-btn'].textContent).toBe('Capture');
+    expect(dom.elements['attach-btn'].disabled).toBe(false);
 
     await flushPromises();
+    expect(event.preventDefault).toHaveBeenCalled();
+    expect(mockAuth.getUser).not.toHaveBeenCalled();
     expect(mockUploadCapture).not.toHaveBeenCalled();
+    expect(dom.elements['status-msg'].textContent).toBe('');
   });
 
-  test('shows error status when uploadCapture fails', async () => {
+  test('shows error status when uploadCapture fails, keeping the text', async () => {
     const { dom, mockUploadCapture } = loadApp();
     mockUploadCapture.mockRejectedValue(new Error('Upload failed: quota exceeded'));
     dom.elements['capture-text'].value = 'test thought';
@@ -235,6 +238,7 @@ describe('form submission', () => {
     await flushPromises();
     await flushPromises();
     expect(dom.elements['status-msg'].textContent).toBe('Capture failed: Upload failed: quota exceeded');
+    expect(dom.elements['status-msg'].className).toBe('status-error');
     expect(dom.elements['capture-text'].value).toBe('test thought');
   });
 
@@ -408,20 +412,6 @@ describe('capture feedback', () => {
     expect(btn.className).toBe('');
   });
 
-  test('shows error message on upload failure', async () => {
-    const { dom, mockUploadCapture } = loadApp();
-    mockUploadCapture.mockRejectedValue(new Error('Upload failed: quota exceeded'));
-    dom.elements['capture-text'].value = 'test thought';
-
-    const submitHandler = dom.listeners['capture-form:submit'];
-    submitHandler({ preventDefault: jest.fn() });
-
-    await flushPromises();
-    await flushPromises();
-    expect(dom.elements['status-msg'].textContent).toBe('Capture failed: Upload failed: quota exceeded');
-    expect(dom.elements['status-msg'].className).toBe('status-error');
-  });
-
   test('button re-enables on upload failure', async () => {
     const { dom, mockUploadCapture } = loadApp();
     mockUploadCapture.mockRejectedValue(new Error('fail'));
@@ -447,16 +437,6 @@ describe('capture feedback', () => {
 
     await flushPromises();
     expect(dom.elements['status-msg'].textContent).toBe('Capture failed: no internet connection');
-  });
-
-  test('button not disabled for empty text with no files', () => {
-    const { dom } = loadApp();
-    dom.elements['capture-text'].value = '   ';
-
-    const submitHandler = dom.listeners['capture-form:submit'];
-    submitHandler({ preventDefault: jest.fn() });
-
-    expect(dom.elements['capture-btn'].disabled).toBe(false);
   });
 
   test('button re-enables on getUser rejection', async () => {
@@ -564,15 +544,6 @@ describe('capture feedback', () => {
 });
 
 describe('logout', () => {
-  test('calls signOut on logout click', () => {
-    const { dom, mockSignOut } = loadApp();
-
-    const clickHandler = dom.listeners['logout-btn:click'];
-    clickHandler();
-
-    expect(mockSignOut).toHaveBeenCalled();
-  });
-
   test('signs out with local scope so the CLI session survives', () => {
     // Default scope is 'global', which revokes every refresh token for the
     // user — including the one the CLI stores in .env.
@@ -580,13 +551,20 @@ describe('logout', () => {
 
     dom.listeners['logout-btn:click']();
 
+    expect(mockSignOut).toHaveBeenCalledTimes(1);
     expect(mockSignOut).toHaveBeenCalledWith({ scope: 'local' });
   });
 
-  test('logout button is inside capture section', () => {
-    // Verified by HTML structure — logout only visible when authenticated
-    const { dom } = loadApp();
-    expect(dom.listeners['logout-btn:click']).toBeDefined();
+  test('the page puts the logout button in the capture section, hidden until signed in', () => {
+    // app.js only toggles the two sections; index.html decides what is in them.
+    const html = fs.readFileSync(path.join(__dirname, '../../../frontend/capture/index.html'), 'utf8');
+    const doc = new JSDOM(html).window.document;
+    const logout = doc.getElementById('logout-btn');
+    expect(logout.closest('#capture-section')).toBe(doc.getElementById('capture-section'));
+    expect(logout.closest('#auth-section')).toBeNull();
+    // Hidden before the first auth event, so a signed-out visitor never sees it.
+    expect(doc.getElementById('capture-section').style.display).toBe('none');
+    expect(doc.getElementById('auth-section').style.display).toBe('');
   });
 });
 
@@ -733,28 +711,27 @@ describe('file attachment UI', () => {
     expect(previewNames(dom)).toEqual(['a.jpg', 'b.jpg', 'c.jpg']);
   });
 
-  test('empty text and no files is rejected', async () => {
+  test('file-only capture uploads the file with empty text', async () => {
     const { dom, mockUploadCapture } = loadApp();
-    dom.elements['capture-text'].value = '   ';
-    // No files attached (pendingFiles is empty by default)
+    dom.elements['capture-text'].value = '  \n ';
+    selectFiles(dom, ['photo.jpg']);
+    const [photo] = dom.elements['file-input'].files;
+    // Copy the array as passed: success clears the pending list afterwards.
+    let filesPassed;
+    mockUploadCapture.mockImplementation((db, userId, text, files) => {
+      filesPassed = files.slice();
+      return Promise.resolve({ captureId: 'cap-123', resizedFiles: [] });
+    });
 
-    const submitHandler = dom.listeners['capture-form:submit'];
-    submitHandler({ preventDefault: jest.fn() });
-
-    await flushPromises();
-    expect(mockUploadCapture).not.toHaveBeenCalled();
-  });
-
-  test('file-only capture is allowed when text is empty', async () => {
-    const { dom, ctx, mockAuth } = loadApp();
-    dom.elements['capture-text'].value = '';
-    ctx._pendingFiles = [{ name: 'photo.jpg', type: 'image/jpeg', size: 5000 }];
-
-    const submitHandler = dom.listeners['capture-form:submit'];
-    submitHandler({ preventDefault: jest.fn() });
+    dom.listeners['capture-form:submit']({ preventDefault: jest.fn() });
 
     await flushPromises();
-    // Should have proceeded past the guard (getUser was called)
-    expect(mockAuth.getUser).toHaveBeenCalled();
+    expect(mockUploadCapture).toHaveBeenCalledTimes(1);
+    const [, userId, text] = mockUploadCapture.mock.calls[0];
+    expect(userId).toBe('test-user-id');
+    expect(text).toBe('');
+    expect(filesPassed).toEqual([photo]);
+    expect(filesPassed[0]).toBe(photo);
+    expect(dom.elements['capture-btn'].textContent).toBe('\u2713 Done!');
   });
 });

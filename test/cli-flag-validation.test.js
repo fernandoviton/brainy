@@ -1,3 +1,11 @@
+// Scope: how the CLI parses and validates particular flags and commands:
+// specific flags (--field/--file/--stdin pairing, --clear, --format values,
+// the `=` form's details, value guards), the FLAG_SPEC/FLAG_ARITY tables, the
+// documented invocations that must keep working, and regressions for one
+// command's behaviour. A rule that must hold for *every* command (unknown or
+// single-dash flags, missing values, --help, extra positionals, error shape)
+// goes in the table-driven cli-consistency.test.js instead.
+
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -103,44 +111,12 @@ beforeEach(() => {
 // Unknown / unsupported flags are rejected instead of silently discarded
 // ---------------------------------------------------------------------------
 describe('unknown flags are rejected', () => {
-  test('todo create with a typo flag exits non-zero and names the flag', async () => {
-    const { errors, exitCode } = await runCLI(['todo', 'create', '--name', 'a', '--summary', 's', '--priorty', 'P1']);
-
-    expect(exitCode).toBe(1);
-    expect(errors).toContain('--priorty');
-    expect(mockStorage.createTodo).not.toHaveBeenCalled();
-  });
-
-  test('todo update with an unsupported flag exits non-zero and names it', async () => {
-    const { errors, exitCode } = await runCLI(['todo', 'update', 'a', '--sched-date', '2026-09-01']);
-
-    expect(exitCode).toBe(1);
-    expect(errors).toContain('--sched-date');
-    expect(mockStorage.updateTodo).not.toHaveBeenCalled();
-  });
-
-  test('todo list with an unknown flag exits non-zero', async () => {
-    const { errors, exitCode } = await runCLI(['todo', 'list', '--statuss', 'inbox']);
-
-    expect(exitCode).toBe(1);
-    expect(errors).toContain('--statuss');
-    expect(mockStorage.listTodos).not.toHaveBeenCalled();
-  });
-
   test('capture list with an unknown flag exits non-zero', async () => {
     const { errors, exitCode } = await runCLI(['capture', 'list', '--prefix', 'x']);
 
     expect(exitCode).toBe(1);
     expect(errors).toContain('--prefix');
     expect(mockCaptureService.listCapturesWithMedia).not.toHaveBeenCalled();
-  });
-
-  test('knowledge upsert with an unknown flag exits non-zero', async () => {
-    const { errors, exitCode } = await runCLI(['knowledge', 'upsert', 'a.md', '--catgory', 'x', '--stdin']);
-
-    expect(exitCode).toBe(1);
-    expect(errors).toContain('--catgory');
-    expect(mockStorage.upsertKnowledge).not.toHaveBeenCalled();
   });
 
   test('a flag valid on another command is still rejected here', async () => {
@@ -158,14 +134,6 @@ describe('unknown flags are rejected', () => {
     const bad = await runCLI(['todo', 'collateral', 'list', 'a', '--replace']);
     expect(bad.exitCode).toBe(1);
     expect(bad.errors).toContain('--replace');
-  });
-
-  test('backup rejects an unknown flag without running a backup', async () => {
-    const { errors, exitCode } = await runCLI(['backup', '--targt', 'C:/nope']);
-
-    expect(exitCode).toBe(1);
-    expect(errors).toContain('--targt');
-    expect(mockStorage.exportAll).not.toHaveBeenCalled();
   });
 
   test('reports every offending flag, not just the first', async () => {
@@ -405,18 +373,8 @@ describe('knowledge upsert requires a content source', () => {
       expect.objectContaining({ path: 'a/b.md', content: '# piped body' }),
     );
   });
-
-  // Typing `--stdin` at an interactive prompt attaches no pipe. Treating that
-  // as "empty content" blanks a live entry and reports success; it is a usage
-  // error.
-  test('--stdin with no pipe attached is rejected instead of writing an empty body', async () => {
-    const { exitCode, errors } = await runCLI(['knowledge', 'upsert', 'a/b.md', '--stdin'], { tty: true, join: false });
-
-    expect(exitCode).toBe(1);
-    // Exactly this one error: no fall-through to a later guard.
-    expect(errors).toEqual([expect.stringMatching(/^knowledge upsert: --stdin was given but nothing is piped in\./)]);
-    expect(mockStorage.upsertKnowledge).not.toHaveBeenCalled();
-  });
+  // --stdin with no pipe attached: cli-consistency.test.js (AXIS 11), next to
+  // the same guard on todo create/update.
 });
 
 // ---------------------------------------------------------------------------
@@ -443,28 +401,12 @@ describe('single-dash flags are rejected', () => {
     expect(mockStorage.createTodo).not.toHaveBeenCalled();
   });
 
-  test('todo list -all does not silently fall back to active-only', async () => {
-    const { errors, exitCode } = await runCLI(['todo', 'list', '-all']);
-
-    expect(exitCode).toBe(1);
-    expect(errors).toContain('-all');
-    expect(mockStorage.listTodos).not.toHaveBeenCalled();
-  });
-
   test('a single-dash flag is rejected on an action-less resource too', async () => {
     const { errors, exitCode } = await runCLI(['backup', '-force']);
 
     expect(exitCode).toBe(1);
     expect(errors).toContain('-force');
     expect(mockStorage.exportAll).not.toHaveBeenCalled();
-  });
-
-  test('check-integrity -foo is rejected rather than running the check', async () => {
-    const { errors, exitCode } = await runCLI(['check-integrity', '-foo']);
-
-    expect(exitCode).toBe(1);
-    expect(errors).toContain('-foo');
-    expect(mockStorage.checkIntegrity).not.toHaveBeenCalled();
   });
 
   test('a single-dash flag on knowledge upsert is rejected before any write', async () => {
@@ -489,18 +431,6 @@ describe('single-dash flags are rejected', () => {
 // --flag=value must keep working: it exited 0 before flag validation existed.
 // ---------------------------------------------------------------------------
 describe('--flag=value form is accepted', () => {
-  test('--format=json produces the same output as --format json', async () => {
-    mockStorage.listTodos.mockResolvedValue([{ name: 'a', summary: 's', status: 'active', priority: 'P1' }]);
-
-    const eq = await runCLI(['todo', 'list', '--format=json']);
-    const space = await runCLI(['todo', 'list', '--format', 'json']);
-
-    expect(eq.exitCode).toBe(0);
-    expect(eq.errors).not.toMatch(/Unknown or unsupported flag/);
-    expect(eq.output).toBe(space.output);
-    expect(JSON.parse(eq.output)).toHaveLength(1);
-  });
-
   test('--status=inbox filters exactly like --status inbox', async () => {
     const { exitCode, errors } = await runCLI(['todo', 'list', '--status=inbox']);
 
@@ -569,7 +499,7 @@ describe('flags that need a value are guarded', () => {
 
     expect(exitCode).toBe(1);
     expect(errors).not.toMatch(TYPE_ERROR);
-    expect(errors).toMatch(/--file/);
+    expect(errors).toMatch(/^Invalid flag usage for 'todo create':\n  - --file requires a value \(e\.g\. --file tmp\/content\.md\)\n/);
     expect(mockStorage.createTodo).not.toHaveBeenCalled();
   });
 
@@ -578,7 +508,7 @@ describe('flags that need a value are guarded', () => {
 
     expect(exitCode).toBe(1);
     expect(errors).not.toMatch(TYPE_ERROR);
-    expect(errors).toMatch(/--file/);
+    expect(errors).toMatch(/^Invalid flag usage for 'todo update':\n  - --file requires a value \(e\.g\. --file tmp\/content\.md\)\n/);
     expect(mockStorage.updateTodo).not.toHaveBeenCalled();
   });
 
@@ -587,7 +517,7 @@ describe('flags that need a value are guarded', () => {
 
     expect(exitCode).toBe(1);
     expect(errors).not.toMatch(TYPE_ERROR);
-    expect(errors).toMatch(/--file/);
+    expect(errors).toMatch(/^Invalid flag usage for 'knowledge upsert':\n  - --file requires a value \(e\.g\. --file tmp\/content\.md\)\n/);
     expect(mockStorage.upsertKnowledge).not.toHaveBeenCalled();
   });
 
@@ -736,22 +666,6 @@ describe('todo update --field notes --clear', () => {
 // vacuously).
 // ---------------------------------------------------------------------------
 describe('commands reject invocations that would write nothing useful', () => {
-  test('todo create with no --name is rejected before the storage call', async () => {
-    const { errors, exitCode } = await runCLI(['todo', 'create', '--summary', 's']);
-
-    expect(exitCode).toBe(1);
-    expect(errors).toMatch(/Usage/i);
-    expect(mockStorage.createTodo).not.toHaveBeenCalled();
-  });
-
-  test('todo archive with no --summary-text is rejected', async () => {
-    const { errors, exitCode } = await runCLI(['todo', 'archive', 'a', '--completion-date', '2026-01-01']);
-
-    expect(exitCode).toBe(1);
-    expect(errors).toMatch(/--summary-text/);
-    expect(mockStorage.completeTodo).not.toHaveBeenCalled();
-  });
-
   test('todo update with no field flags is rejected instead of a no-op write', async () => {
     const { output, errors, exitCode } = await runCLI(['todo', 'update', 'a']);
 
@@ -768,46 +682,12 @@ describe('commands reject invocations that would write nothing useful', () => {
     expect(errors).toMatch(/^Usage: todo update .*\nNothing to update: no field flag was given/);
     expect(mockStorage.updateTodo).not.toHaveBeenCalled();
   });
-
-  test('a missing --file path is attributed to --file, not a bare ENOENT', async () => {
-    const missing = path.join(os.tmpdir(), `brainy-absent-${Date.now()}.md`);
-    const { errors, exitCode } = await runCLI(['knowledge', 'upsert', 'a/b.md', '--file', missing], { join: false });
-
-    expect(exitCode).toBe(1);
-    expect(errors).toEqual([expect.stringContaining(`knowledge upsert: --file ${missing} could not be read`)]);
-    expect(mockStorage.upsertKnowledge).not.toHaveBeenCalled();
-  });
 });
 
 // ---------------------------------------------------------------------------
 // Positional arguments the command cannot consume are reported, not dropped.
 // ---------------------------------------------------------------------------
 describe('extra positional arguments are rejected', () => {
-  test('todo update <name> <word> does not report a false success', async () => {
-    const { output, errors, exitCode } = await runCLI(['todo', 'update', 'my-task', 'active']);
-
-    expect(exitCode).toBe(1);
-    expect(errors).toContain('active');
-    expect(output).not.toMatch(/Updated:/);
-    expect(mockStorage.updateTodo).not.toHaveBeenCalled();
-  });
-
-  test('todo list <status> is an error, not shorthand for --status', async () => {
-    const { errors, exitCode } = await runCLI(['todo', 'list', 'inbox']);
-
-    expect(exitCode).toBe(1);
-    expect(errors).toContain('inbox');
-    expect(mockStorage.listTodos).not.toHaveBeenCalled();
-  });
-
-  test('an action-less resource rejects a stray word in the action slot', async () => {
-    const { errors, exitCode } = await runCLI(['check-integrity', 'now']);
-
-    expect(exitCode).toBe(1);
-    expect(errors).toContain('now');
-    expect(mockStorage.checkIntegrity).not.toHaveBeenCalled();
-  });
-
   test('collateral sub-actions still accept their full positional set', async () => {
     const ok = await runCLI(['todo', 'collateral', 'get', 'a', 'f.md']);
     expect(ok.exitCode).toBe(0);
@@ -822,20 +702,18 @@ describe('extra positional arguments are rejected', () => {
 // --format is validated as a value, not just as a name.
 // ---------------------------------------------------------------------------
 describe('--format value validation', () => {
-  test.each([['yaml'], ['jsonn'], ['JSON'], ['Text'], ['']])('--format %p is rejected', async (value) => {
+  // Values are case-sensitive; an empty one is a missing value.
+  test.each([
+    ['yaml', /^todo list: unsupported --format value "yaml" — expected one of: json, text /],
+    ['jsonn', /^todo list: unsupported --format value "jsonn" /],
+    ['JSON', /^todo list: unsupported --format value "JSON" /],
+    ['Text', /^todo list: unsupported --format value "Text" /],
+    ['', /^Invalid flag usage for 'todo list':\n  - --format requires a non-empty value\n/],
+  ])('--format=%p is rejected', async (value, message) => {
     const { errors, exitCode } = await runCLI(['todo', 'list', `--format=${value}`]);
 
     expect(exitCode).toBe(1);
-    expect(errors).toMatch(/--format/);
+    expect(errors).toMatch(message);
     expect(mockStorage.listTodos).not.toHaveBeenCalled();
-  });
-
-  test('json and text are both accepted', async () => {
-    for (const value of ['json', 'text']) {
-      jest.clearAllMocks();
-      mockStorage.listTodos.mockResolvedValue([]);
-      const { exitCode } = await runCLI(['todo', 'list', '--format', value]);
-      expect({ value, exitCode }).toEqual({ value, exitCode: 0 });
-    }
   });
 });

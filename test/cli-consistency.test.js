@@ -7,6 +7,11 @@
 // every action, and every utility. A command that behaves differently without a
 // principled reason is the finding.
 //
+// Scope: rules stated once and checked across every command, table-driven
+// (ALL_COMMANDS and per-axis tables). A new command joins the tables here; a
+// test about one flag's or one command's own behaviour goes in
+// cli-flag-validation.test.js instead.
+//
 // Harness follows test/cli-flag-validation.test.js (runCLI + full mock roster)
 // and test/cli-content-input.test.js (withStdin) per DEVELOPMENT.md.
 
@@ -666,16 +671,7 @@ describe('AXIS 11: destructive-if-empty paths are guarded', () => {
     expect(mockStorage.completeTodo).not.toHaveBeenCalled();
   });
 
-  // A bare `todo update <name>` has nothing to write. Reporting "Updated:" for
-  // a no-op is the same false-success class as the old `-status` bug.
-  test('todo update with no field flags is rejected instead of reporting a no-op success', async () => {
-    const { output, errors, exitCode } = await runCLI(['todo', 'update', 'a']);
-
-    expect(exitCode).toBe(1);
-    expect(errors).toMatch(/^Usage: todo update .*\nNothing to update: no field flag was given/);
-    expect(output).not.toMatch(/Updated:/);
-    expect(mockStorage.updateTodo).not.toHaveBeenCalled();
-  });
+  // A bare `todo update <name>` (nothing to write): cli-flag-validation.test.js.
 });
 
 // ---------------------------------------------------------------------------
@@ -752,7 +748,7 @@ describe('AXIS 4/5: --file and --stdin behave identically on all three content c
 
     expect(exitCode).toBe(1);
     // One message, naming the flag and the path: no fall-through to a later error.
-    expect(errors).toEqual([expect.stringContaining(`--file ${missing} could not be read`)]);
+    expect(errors).toEqual([expect.stringContaining(`${label}: --file ${missing} could not be read`)]);
     expectNoBackendCalls();
   });
 

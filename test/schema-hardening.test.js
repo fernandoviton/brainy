@@ -1,22 +1,153 @@
 // Guards for defense-in-depth settings that live outside the JS code:
-// the canonical schema and the deploy workflow.
+// the canonical schema (run against PGlite, see test/helpers/pg.js) and the
+// deploy workflow.
 const fs = require('fs');
 const path = require('path');
+const { startDb, SETUP_SQL } = require('./helpers/pg');
+
+jest.setTimeout(60000);
 
 const root = path.join(__dirname, '..');
-const setupSql = fs.readFileSync(path.join(root, 'sql/setup.sql'), 'utf8');
 
-const tables = [...setupSql.matchAll(/create table if not exists (brainy_\w+)/gi)].map(m => m[1]);
+// Named here so each gets its own test. The first test checks that schema
+// `public` holds exactly these (whatever their names), so an object added
+// later without a revoke can't be missed.
+const names = (re) => [...new Set([...SETUP_SQL.matchAll(re)].map((m) => m[1].toLowerCase()))];
+const tables = names(/create\s+table\s+(?:if\s+not\s+exists\s+)?(?:public\.)?(\w+)/gi);
+const views = names(/create\s+(?:or\s+replace\s+)?(?:materialized\s+)?view\s+(?:if\s+not\s+exists\s+)?(?:public\.)?(\w+)/gi);
+const sequences = names(/create\s+sequence\s+(?:if\s+not\s+exists\s+)?(?:public\.)?(\w+)/gi);
+const functions = names(/create\s+(?:or\s+replace\s+)?(?:function|procedure)\s+(?:public\.)?(\w+)/gi);
 
-describe('sql/setup.sql', () => {
-  test('defines brainy tables', () => {
-    expect(tables.length).toBeGreaterThan(0);
+const TABLE_PRIVS = ['select', 'insert', 'update', 'delete', 'truncate', 'references', 'trigger'];
+// Column-level grants (`grant select (id) on t to anon`) don't show in
+// has_table_privilege, so check them separately.
+const COLUMN_PRIVS = ['select', 'insert', 'update', 'references'];
+const SEQUENCE_PRIVS = ['usage', 'select', 'update'];
+
+let db;
+let anon;
+let alice;
+// { tables, views, sequences: { name: { owner } }, firstColumn: { table: col },
+//   functions: { name: { argTypes, isTrigger } } }
+let catalog;
+
+// Privileges anon holds on a table or view: [] when it is closed.
+async function anonRelationPrivileges(rel) {
+  const checks = [
+    ...TABLE_PRIVS.map((p) => [`table ${p}`, `has_table_privilege('anon', $1, '${p}')`]),
+    ...COLUMN_PRIVS.map((p) => [`column ${p}`, `has_any_column_privilege('anon', $1, '${p}')`]),
+  ];
+  const [row] = await db.query(`select ${checks.map(([, sql], i) => `${sql} as p${i}`).join(', ')}`, [rel]);
+  return checks.filter((_, i) => row[`p${i}`]).map(([label]) => label);
+}
+
+beforeAll(async () => {
+  db = await startDb();
+  anon = db.as(null);
+  alice = db.as(await db.newUser());
+  const rels = await db.query(`
+    select c.relname as name, c.relkind as kind,
+           (select a.attname from pg_attribute a
+             where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+             order by a.attnum limit 1) as col,
+           (select t.relname from pg_depend d join pg_class t on t.oid = d.refobjid
+             where d.classid = 'pg_class'::regclass and d.objid = c.oid
+               and d.refclassid = 'pg_class'::regclass and d.deptype in ('a', 'i')
+             limit 1) as owner
+      from pg_class c join pg_namespace n on n.oid = c.relnamespace
+     where n.nspname = 'public' and c.relkind in ('r', 'p', 'v', 'm', 'S', 'f')`);
+  const fnRows = await db.query(`
+    select p.proname as name,
+           array(select format_type(t, null) from unnest(p.proargtypes) t) as arg_types,
+           p.prorettype = 'trigger'::regtype as is_trigger
+      from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+     where n.nspname = 'public'`);
+  const of = (kinds) => rels.filter((r) => kinds.includes(r.kind));
+  catalog = {
+    tables: of(['r', 'p', 'f']).map((r) => r.name),
+    views: of(['v', 'm']).map((r) => r.name),
+    sequences: Object.fromEntries(of(['S']).map((r) => [r.name, { owner: r.owner }])),
+    firstColumn: Object.fromEntries(rels.map((r) => [r.name, r.col])),
+    functions: Object.fromEntries(fnRows.map((r) => [r.name, { argTypes: r.arg_types, isTrigger: r.is_trigger }])),
+  };
+});
+
+afterAll(() => db && db.close());
+
+describe('sql/setup.sql: no anonymous access', () => {
+  test('schema public holds exactly the tables, views, sequences and functions setup.sql creates', () => {
+    expect(tables).toContain('brainy_todos');
+    expect(functions).toContain('brainy_complete_todo');
+    expect([...catalog.tables].sort()).toEqual([...tables].sort());
+    expect([...catalog.views].sort()).toEqual([...views].sort());
+    expect(Object.keys(catalog.functions).sort()).toEqual([...functions].sort());
+    // A sequence is either created by name or belongs to a serial/identity
+    // column of one of those tables.
+    const strays = Object.entries(catalog.sequences)
+      .filter(([name, { owner }]) => !sequences.includes(name) && !tables.includes(owner))
+      .map(([name]) => name);
+    expect(strays).toEqual([]);
   });
 
   // RLS already hides every row from anon; revoking the grants means a table
   // whose policy is ever dropped or broken still refuses anonymous requests.
-  test.each(tables)('%s revokes all privileges from anon', table => {
-    expect(setupSql).toMatch(new RegExp(`revoke all on table ${table} from anon;`, 'i'));
+  test.each(tables)('anon cannot select, insert, update, delete or truncate %s', async (table) => {
+    const col = catalog.firstColumn[table];
+    const denied = new RegExp(`permission denied for table ${table}\\b`);
+    // A signed-in user reaches it, so the denial below is anon's alone.
+    await expect(alice.query(`select * from ${table}`)).resolves.toEqual([]);
+
+    for (const sql of [
+      `select * from ${table}`,
+      `insert into ${table} default values`,
+      // `= default` parses even for a generated-always identity column.
+      `update ${table} set ${col} = default`,
+      `delete from ${table}`,
+      `truncate ${table}`,
+    ]) {
+      await expect(anon.query(sql)).rejects.toThrow(denied);
+    }
+    expect(await anonRelationPrivileges(table)).toEqual([]);
+  });
+
+  test('anon holds no privilege on any view', async () => {
+    for (const view of catalog.views) {
+      expect({ view, privileges: await anonRelationPrivileges(view) }).toEqual({ view, privileges: [] });
+    }
+  });
+
+  test('anon holds no privilege on any sequence', async () => {
+    for (const seq of Object.keys(catalog.sequences)) {
+      const [row] = await db.query(
+        `select ${SEQUENCE_PRIVS.map((p) => `has_sequence_privilege('anon', $1, '${p}') as ${p}`).join(', ')}`,
+        [seq],
+      );
+      const held = SEQUENCE_PRIVS.filter((p) => row[p]);
+      expect({ seq, held }).toEqual({ seq, held: [] });
+    }
+  });
+
+  test.each(functions)('anon cannot call %s', async (fn) => {
+    const { argTypes, isTrigger } = catalog.functions[fn];
+    if (isTrigger) {
+      // Postgres refuses to call a trigger function outside a trigger, so
+      // EXECUTE on one gives anon nothing (brainy_update_updated_at keeps the
+      // default grant). Check only that it can't be called.
+      await expect(anon.query(`select ${fn}()`)).rejects.toThrow(/permission denied|only be called as triggers/);
+      return;
+    }
+    // Arguments come from a subquery (offset 0 keeps it from being flattened)
+    // so the planner can't fold a call with constant NULLs away unchecked.
+    const cols = argTypes.map((t, i) => `null::${t} as a${i}`);
+    const from = cols.length ? ` from (select ${cols.join(', ')} offset 0) s` : '';
+    const call = `select ${fn}(${argTypes.map((_, i) => `s.a${i}`).join(', ')})${from}`;
+
+    await expect(anon.query(call)).rejects.toThrow(new RegExp(`permission denied for function ${fn}\\b`));
+    const [{ can }] = await db.query(
+      `select bool_or(has_function_privilege('anon', p.oid, 'execute')) as can
+         from pg_proc p where p.proname = $1`, [fn],
+    );
+    expect(can).toBe(false);
   });
 });
 
