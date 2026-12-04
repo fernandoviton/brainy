@@ -22,6 +22,13 @@ const mockStorage = {
   exportAll: jest.fn(),
   checkIntegrity: jest.fn(),
   promoteScheduled: jest.fn(),
+  recordEvent: jest.fn(),
+  listEvents: jest.fn(),
+  resolveEventId: jest.fn(),
+  getEvent: jest.fn(),
+  payEvent: jest.fn(),
+  deleteEvent: jest.fn(),
+  listEventKinds: jest.fn(),
 };
 
 jest.mock('../backend/storage', () => ({ getStorage: () => mockStorage }));

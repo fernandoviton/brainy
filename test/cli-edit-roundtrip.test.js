@@ -14,6 +14,8 @@ const mockStorage = {
   promoteScheduled: jest.fn(), listCollateral: jest.fn(), addCollateral: jest.fn(), removeCollateral: jest.fn(),
   getCollateral: jest.fn(), listKnowledgeAttachments: jest.fn(), addKnowledgeAttachment: jest.fn(),
   removeKnowledgeAttachment: jest.fn(), getKnowledgeAttachment: jest.fn(), recordRunEvent: jest.fn(),
+  recordEvent: jest.fn(), listEvents: jest.fn(), resolveEventId: jest.fn(), getEvent: jest.fn(), payEvent: jest.fn(),
+  deleteEvent: jest.fn(), listEventKinds: jest.fn(),
 };
 jest.mock('../backend/storage', () => ({ getStorage: () => mockStorage }));
 jest.mock('../backend/capture-service', () => ({

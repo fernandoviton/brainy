@@ -17,6 +17,7 @@ Resources:
   capture              Manage captures (list, get, media, process, delete)
   knowledge            Manage knowledge entries (list, get, search, upsert)
   recurrence           Manage recurring TODO rules (create, list, get, update, stop, history)
+  event                Record and look up completed things (record, list, get, pay, delete, kinds)
   check-integrity      Run data integrity checks
   promote-scheduled    Promote scheduled TODOs whose date has arrived
   backup               Export the whole store to a local folder [--target <p>] [--force] [--config <p>]
@@ -43,12 +44,15 @@ Actions:
            [--priority <p>] [--category <c>]
            [--due <date>] [--scheduled-date <date>]
            [--blocked-by <name>]
+           [--event-id <id>]                        The completed event it follows up on (e.g. paying
+                                                    a job's invoice); a short id is fine
            [--field notes --file <path>]            Set notes from a UTF-8 file (preferred; encoding-safe)
            [--field notes --stdin]                  Pipe notes via stdin (guarded against '?' corruption)
   update <name> [--summary <s>] [--status <s>]     Update TODO fields (at least one field flag required)
            [--priority <p>] [--category <c>]
            [--due <d>] [--scheduled-date <d>]
            [--blocked-by <name>]
+           [--event-id <id>]                        Link to an event ("" unlinks)
            [--field notes --file <path>]            Set notes from a UTF-8 file (preferred; encoding-safe)
            [--field notes --stdin]                  Pipe notes via stdin (guarded against '?' corruption)
            [--field notes --clear]                  Blank the notes deliberately (empty content is otherwise an error)
@@ -56,9 +60,14 @@ Actions:
   delete <name>                                    Delete a TODO (refused for a recurring TODO whose rule
                                                     is active: complete, skip or stop the rule instead)
   complete <name> [--date <YYYY-MM-DD>]            Finish a TODO: archive it and, if it repeats, create
-           [--summary-text <t>]                     its next occurrence (date defaults to today)
+           [--summary-text <t>]                     its next occurrence (date defaults to today, local time)
+           [--event-kind <k> --event-title <t>]     Also record an event (only when it's worth looking up
+           [--event-date <d>] [--vendor <v>]        later; see "event help"), in the same transaction.
+           [--asset <a>] [--amount <n>]             The event date defaults to the completion date. The
+           [--reference <r>] [--event-notes <t>]    title says what happened, written for the history.
+           [--event-file <event.json>]              Or the event as a JSON object of event fields
   skip <name> [--summary-text <t>]                 Skip this occurrence of a recurring TODO: archived as
-                                                    skipped, and the next occurrence is created
+                                                    skipped, and the next occurrence is created (no event)
   archive <name> --summary-text <t>                Same as complete, with the summary required (it is
            [--completion-date <d>]                  the only thing that survives archiving)
   upcoming [--days <n>] [--category <c>]           What's due in the next n days (default 30), overdue
@@ -102,6 +111,42 @@ Actions:
   history <name>                                   Every completion and skip of the rule
 
 Rules are never deleted.`,
+
+  event: `Usage: node backend/cli.js event <action> [options]
+
+An event is a completed thing worth looking up later: a contractor job, a purchase, an
+account change, ... Only things that already happened (anything pending is a TODO), and
+only when someone would plausibly look it up later. Vendor and asset are the NAMES their
+knowledge entries use (knowledge search "<name>" first), not links.
+
+Actions:
+  record --kind <k> --title <t> [--date <d>]       Record an event (date defaults to today)
+           [--vendor <v>] [--asset <a>]             job and purchase need --vendor; purchase --amount
+           [--amount <n>] [--reference <r>]         Amount: negative for a refund or credit
+           [--notes <t>] [--knowledge-path <p>]     Long findings go in knowledge; link them here
+           [--source todo|email|manual|import]      Where it came from (default manual), with
+           [--source-ref <r>]                        e.g. the Gmail message ID: recorded once per kind
+           [--paid-on <d>] [--paid-amount <n>] [--payment-ref <r>] [--storage-path <p>]
+  record --file <event.json>                       The same as one JSON object of event fields (kind,
+                                                    title, occurred_on, vendor, asset, amount, reference,
+                                                    notes, knowledge_path, details, source, source_ref,
+                                                    paid_on, paid_amount, payment_ref, storage_path).
+                                                    Preferred for agents: no free text in the command.
+  list [--kind <k>] [--since <d>] [--until <d>]    Events, newest first (default 50). --vendor/--asset
+       [--vendor <name>] [--asset <name>]           match part of the name, case-insensitively
+       [--limit <n>]
+  get <id>                                         One event, the TODO it completed and its follow-ups
+  pay <id> [--paid-on <d>] [--paid-amount <n>]     Record its payment (paid today, for its amount, by
+           [--payment-ref <r>]                       default). On a paid event, changes only the given
+  pay <id> --clear                                  fields; --clear removes the payment
+  delete <id>                                      Delete an event; the archive row and TODOs linked to
+                                                    it lose the link. Events can't be edited (except
+                                                    the payment): delete and record again
+  kinds                                            The kinds of event
+
+<id> is the full id or its first 8 characters (as list prints it).
+"todo complete <name> --event-kind <k> --event-title <t> ..." records an event while
+finishing a TODO.`,
 
   capture: `Usage: node backend/cli.js capture <action> [options]
 
@@ -251,7 +296,7 @@ function parseArgs(argv) {
 const KNOWLEDGE_SEARCH_MAX_WORDS = 20;
 const KNOWLEDGE_SEARCH_MAX_CHARS = 500;
 
-const KNOWN_RESOURCES = ['todo', 'capture', 'knowledge', 'recurrence', 'job', 'scheduler'];
+const KNOWN_RESOURCES = ['todo', 'capture', 'knowledge', 'recurrence', 'event', 'job', 'scheduler'];
 
 // Flags accepted by every command. `--format` selects output shape; `--help`/`-h`
 // short-circuits to usage text before anything else runs.
@@ -267,9 +312,45 @@ const NOTES_FLAGS = ['field', 'file', 'stdin'];
 // `todo update <name>` has nothing to write, so reporting "Updated:" for it is a
 // false success (and a pointless network round trip).
 const UPDATE_FIELD_FLAGS = [
-  'summary', 'status', 'priority', 'category', 'due', 'scheduledDate', 'blockedBy',
+  'summary', 'status', 'priority', 'category', 'due', 'scheduledDate', 'blockedBy', 'eventId',
   'field', 'file', 'stdin', 'clear',
 ];
+
+// Event fields: `event record` flags and `todo complete` flags, as camelCase
+// flag keys mapped to their columns, and the columns a JSON file may set.
+const EVENT_RECORD_FLAGS = {
+  kind: 'kind',
+  title: 'title',
+  date: 'occurred_on',
+  vendor: 'vendor',
+  asset: 'asset',
+  amount: 'amount',
+  reference: 'reference',
+  notes: 'notes',
+  knowledgePath: 'knowledge_path',
+  source: 'source',
+  sourceRef: 'source_ref',
+  paidOn: 'paid_on',
+  paidAmount: 'paid_amount',
+  paymentRef: 'payment_ref',
+  storagePath: 'storage_path',
+};
+const COMPLETION_EVENT_FLAGS = {
+  eventKind: 'kind',
+  eventTitle: 'title',
+  eventDate: 'occurred_on',
+  vendor: 'vendor',
+  asset: 'asset',
+  amount: 'amount',
+  reference: 'reference',
+  eventNotes: 'notes',
+};
+const EVENT_FILE_FIELDS = [
+  'kind', 'title', 'occurred_on', 'notes', 'vendor', 'asset', 'knowledge_path', 'amount', 'reference',
+  'paid_on', 'paid_amount', 'payment_ref', 'details', 'storage_path', 'source', 'source_ref',
+];
+// A completion's event gets its source from the TODO (source todo, the archive row).
+const COMPLETION_EVENT_FILE_FIELDS = EVENT_FILE_FIELDS.filter((f) => f !== 'source' && f !== 'source_ref');
 
 // Rule fields settable on `recurrence create` and `recurrence update`, as
 // camelCase flag keys mapped to their column names.
@@ -306,12 +387,12 @@ const FLAG_SPEC = {
     list: { flags: ['status', 'all'], maxPositional: 2, usage: 'todo list [--status <status>] [--all]' },
     get: { flags: ['name', 'out'], maxPositional: 3, usage: 'todo get <name> [--out <file>]' },
     create: {
-      flags: ['name', 'summary', 'status', 'priority', 'category', 'due', 'scheduledDate', 'blockedBy', ...NOTES_FLAGS],
+      flags: ['name', 'summary', 'status', 'priority', 'category', 'due', 'scheduledDate', 'blockedBy', 'eventId', ...NOTES_FLAGS],
       maxPositional: 2,
       usage: 'todo create --name <name> --summary <summary> [options]',
     },
     update: {
-      flags: ['name', 'summary', 'status', 'priority', 'category', 'due', 'scheduledDate', 'blockedBy', ...NOTES_FLAGS, 'clear', 'append'],
+      flags: ['name', 'summary', 'status', 'priority', 'category', 'due', 'scheduledDate', 'blockedBy', 'eventId', ...NOTES_FLAGS, 'clear', 'append'],
       maxPositional: 3,
       usage: 'todo update <name> --<field> <value> [...]',
     },
@@ -322,7 +403,7 @@ const FLAG_SPEC = {
       usage: 'todo archive <name> --summary-text "<text>" [--completion-date <YYYY-MM-DD>]',
     },
     complete: {
-      flags: ['name', 'date', 'summaryText'],
+      flags: ['name', 'date', 'summaryText', ...Object.keys(COMPLETION_EVENT_FLAGS), 'eventFile'],
       maxPositional: 3,
       usage: 'todo complete <name> [--date <YYYY-MM-DD>] [--summary-text "<text>"]',
     },
@@ -377,6 +458,26 @@ const FLAG_SPEC = {
     },
     stop: { flags: [], maxPositional: 3, usage: 'recurrence stop <name>' },
     history: { flags: [], maxPositional: 3, usage: 'recurrence history <name>' },
+  },
+  event: {
+    record: {
+      flags: [...Object.keys(EVENT_RECORD_FLAGS), 'file'],
+      maxPositional: 2,
+      usage: 'event record --kind <k> --title <t> [--date <d>] [options] | --file <event.json>',
+    },
+    list: {
+      flags: ['kind', 'since', 'until', 'vendor', 'asset', 'limit'],
+      maxPositional: 2,
+      usage: 'event list [--kind <k>] [--since <d>] [--until <d>] [--vendor <v>] [--asset <a>] [--limit <n>]',
+    },
+    get: { flags: [], maxPositional: 3, usage: 'event get <id>' },
+    pay: {
+      flags: ['paidOn', 'paidAmount', 'paymentRef', 'clear'],
+      maxPositional: 3,
+      usage: 'event pay <id> [--paid-on <d>] [--paid-amount <n>] [--payment-ref <r>] | --clear',
+    },
+    delete: { flags: [], maxPositional: 3, usage: 'event delete <id>' },
+    kinds: { flags: [], maxPositional: 2, usage: 'event kinds' },
   },
   'check-integrity': { '': { flags: [], maxPositional: 1, usage: 'check-integrity' } },
   'promote-scheduled': { '': { flags: [], maxPositional: 1, usage: 'promote-scheduled' } },
@@ -442,6 +543,23 @@ const FLAG_ARITY = {
   stdin: 'boolean',
   // value (non-empty required)
   action: 'value',
+  title: 'value',
+  vendor: 'value',
+  asset: 'value',
+  amount: 'value',
+  reference: 'value',
+  notes: 'value',
+  source: 'value',
+  sourceRef: 'value',
+  paidOn: 'value',
+  paidAmount: 'value',
+  paymentRef: 'value',
+  storagePath: 'value',
+  eventKind: 'value',
+  eventTitle: 'value',
+  eventDate: 'value',
+  eventNotes: 'value',
+  eventFile: 'value',
   anchor: 'value',
   date: 'value',
   days: 'value',
@@ -483,6 +601,7 @@ const FLAG_ARITY = {
   target: 'value',
   topic: 'value',
   // clearable (empty value allowed, and means "clear this field")
+  eventId: 'clearable',
   area: 'clearable',
   knowledgePath: 'clearable',
   until: 'clearable',
@@ -525,6 +644,13 @@ const VALUE_HINTS = {
   leadDays: '7',
   path: 'category/topic.md',
   prefix: 'tools/',
+  kind: 'job',
+  eventKind: 'job',
+  eventFile: 'tmp/event.json',
+  eventDate: '2026-01-01',
+  paidOn: '2026-01-01',
+  amount: '412.00',
+  paidAmount: '412.00',
 };
 
 // The accepted `--format` values. `text` is the explicit spelling of the default
@@ -958,6 +1084,10 @@ function output(data, format) {
       if (data.recurrence) console.log(describeTodoRecurrence(data));
       if (data.area) console.log(`Area: ${data.area}`);
       if (data.knowledge_path) console.log(`Knowledge: ${data.knowledge_path}`);
+      if (data.event_id) {
+        const short = data.event_id.substring(0, 8);
+        console.log(`Follows up on event: ${short} (event get ${short})`);
+      }
       if (data.blocked_by?.length) console.log(`Blocked by: ${data.blocked_by.join(', ')}`);
       if (data.collateral?.length) {
         const names = data.collateral.map((c) => typeof c === 'string' ? c : c.filename);
@@ -1214,6 +1344,292 @@ async function handleRecurrence(storage, action, rest, args, format) {
   } else {
     console.error(`Unknown recurrence action: ${action}\n`);
     showHelp('recurrence');
+    process.exit(1);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Events
+// ---------------------------------------------------------------------------
+
+const EVENT_SOURCES = ['todo', 'email', 'manual', 'import'];
+const AMOUNT_RE = /^-?\d+(\.\d{1,2})?$/;
+
+const flagName = (key) => `--${key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`;
+const shortId = (id) => String(id || '').substring(0, 8);
+
+// "$412.00", "-$5.25".
+function formatMoney(n) {
+  const v = Number(n);
+  return `${v < 0 ? '-' : ''}$${Math.abs(v).toFixed(2)}`;
+}
+
+function parseAmount(command, name, value) {
+  const text = typeof value === 'number' ? String(value) : value;
+  if (typeof text !== 'string' || !AMOUNT_RE.test(text) || !Number.isFinite(Number(text))) {
+    fail(`${command}: ${name} must be a number with at most 2 decimals (e.g. 412.00, or -12.50 for a credit), got "${value}"`);
+  }
+  return Number(text);
+}
+
+// A date that has already come, on this machine's calendar.
+function assertPastDate(command, name, value) {
+  if (typeof value !== 'string' || !isValidDate(value)) {
+    fail(`${command}: ${name} must be a date (YYYY-MM-DD), got "${value}"`);
+  }
+  if (value > localDate()) {
+    fail(`${command}: ${name} ${value} is in the future. Events record things that already happened; ` +
+      'something still to do is a TODO.');
+  }
+}
+
+// Check event fields (column names) before any network call: the database
+// enforces the same rules, these just fail fast with the flag's name.
+// nameOf(column) is how the user spelled that field (a flag or a JSON key).
+function checkEventFields(fields, command, nameOf) {
+  for (const col of ['amount', 'paid_amount']) {
+    if (fields[col] !== undefined && fields[col] !== null) fields[col] = parseAmount(command, nameOf(col), fields[col]);
+  }
+  for (const col of ['occurred_on', 'paid_on']) {
+    if (fields[col] !== undefined && fields[col] !== null) assertPastDate(command, nameOf(col), fields[col]);
+  }
+  if (fields.source !== undefined && !EVENT_SOURCES.includes(fields.source)) {
+    fail(`${command}: ${nameOf('source')} must be one of ${EVENT_SOURCES.join(', ')}, got "${fields.source}"`);
+  }
+  if (fields.details !== undefined && fields.details !== null
+      && (typeof fields.details !== 'object' || Array.isArray(fields.details))) {
+    fail(`${command}: details must be a JSON object`);
+  }
+  const payment = ['paid_amount', 'payment_ref'].filter((c) => fields[c] !== undefined && fields[c] !== null);
+  if (payment.length && !fields.paid_on) {
+    fail(`${command}: ${payment.map(nameOf).join(' and ')} need ${nameOf('paid_on')} (the date it was paid).`);
+  }
+  return fields;
+}
+
+// One JSON object of event fields from a UTF-8 file, with only `allowed` keys.
+async function readEventFile(file, command, flag, allowed) {
+  const text = await readContentInput({ file }, 'event', command);
+  let obj;
+  try {
+    obj = JSON.parse(text);
+  } catch (err) {
+    fail(`${command}: ${flag} ${file} is not valid JSON (${err.message})`);
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+    fail(`${command}: ${flag} ${file} must hold one JSON object of event fields`);
+  }
+  const unknown = Object.keys(obj).filter((k) => !allowed.includes(k));
+  if (unknown.length) {
+    fail(`${command}: Unknown event field "${unknown[0]}" in ${flag} (allowed: ${allowed.join(', ')})`);
+  }
+  return obj;
+}
+
+// The event fields given as flags, by column.
+function eventFieldsFromFlags(args, flagMap) {
+  const fields = {};
+  for (const [flag, column] of Object.entries(flagMap)) {
+    if (args[flag] !== undefined && args[flag] !== '') fields[column] = args[flag];
+  }
+  return fields;
+}
+
+const flagNamer = (flagMap) => {
+  const byColumn = Object.fromEntries(Object.entries(flagMap).map(([flag, col]) => [col, flagName(flag)]));
+  return (col) => byColumn[col] || col;
+};
+
+// The event `todo complete` should record, or undefined. completionDate is
+// what the event date defaults to (the database does the defaulting).
+async function completionEventFromArgs(args, completionDate) {
+  const command = 'todo complete';
+  const given = Object.keys(COMPLETION_EVENT_FLAGS).filter((f) => args[f] !== undefined);
+  let event;
+  let nameOf;
+  if (args.eventFile !== undefined) {
+    if (given.length) {
+      fail(`${command}: --event-file and ${given.map(flagName).join(', ')} are mutually exclusive: ` +
+        'put every event field in the file.');
+    }
+    event = await readEventFile(args.eventFile, command, '--event-file', COMPLETION_EVENT_FILE_FIELDS);
+    if (!event.kind || !event.title) fail(`${command}: --event-file needs kind and title`);
+    nameOf = (col) => col;
+  } else if (given.length) {
+    if (args.eventKind === undefined) {
+      fail(`${command}: ${given.map(flagName).join(', ')} describe an event and need --event-kind ` +
+        '(and --event-title). See "event help" for when an event is worth recording.');
+    }
+    if (args.eventTitle === undefined) {
+      fail(`${command}: --event-kind needs --event-title: what happened, written for the history ` +
+        '(not the TODO\'s name).');
+    }
+    event = eventFieldsFromFlags(args, COMPLETION_EVENT_FLAGS);
+    nameOf = flagNamer(COMPLETION_EVENT_FLAGS);
+  } else {
+    return undefined;
+  }
+  checkEventFields(event, command, nameOf);
+  if (event.occurred_on === undefined && completionDate > localDate()) {
+    fail(`${command}: --date ${completionDate} is in the future, and the event would be dated then. ` +
+      'Events record things that already happened.');
+  }
+  return event;
+}
+
+async function resolveEventArg(storage, id) {
+  const resolved = await storage.resolveEventId(id);
+  if (!resolved) fail(`Event '${id}' not found`);
+  return resolved;
+}
+
+// "- 2026-11-20 job  Replaced pump · Bright Plumbing · LCU-20S · $412.00 (paid 2026-12-01) [0f8e2c1a]"
+function formatEventLine(ev) {
+  const money = [
+    ev.amount !== null && ev.amount !== undefined ? formatMoney(ev.amount) : '',
+    ev.paid_on ? `(paid ${ev.paid_on})` : '',
+  ].filter(Boolean).join(' ');
+  const parts = [ev.title, ev.vendor, ev.asset, money].filter(Boolean).join(' · ');
+  return `- ${ev.occurred_on} ${ev.kind}  ${parts} [${shortId(ev.id)}]`;
+}
+
+function printEvent(ev) {
+  const has = (v) => v !== null && v !== undefined && v !== '';
+  console.log(`# ${ev.title}`);
+  console.log(`Kind: ${ev.kind} | Date: ${ev.occurred_on} | ID: ${ev.id}`);
+  if (has(ev.vendor)) console.log(`Vendor: ${ev.vendor}`);
+  if (has(ev.asset)) console.log(`Asset: ${ev.asset}`);
+  const cost = [has(ev.amount) ? `Amount: ${formatMoney(ev.amount)}` : '', has(ev.reference) ? `Reference: ${ev.reference}` : '']
+    .filter(Boolean).join(' | ');
+  if (cost) console.log(cost);
+  if (ev.paid_on) {
+    console.log(`Paid: ${ev.paid_on}${has(ev.paid_amount) ? `, ${formatMoney(ev.paid_amount)}` : ''}` +
+      `${has(ev.payment_ref) ? ` (${ev.payment_ref})` : ''}`);
+  } else if (has(ev.amount)) {
+    console.log('Not paid');
+  }
+  if (has(ev.knowledge_path)) console.log(`Knowledge: ${ev.knowledge_path}`);
+  if (has(ev.storage_path)) console.log(`File: ${ev.storage_path}`);
+  if (ev.source && (ev.source !== 'manual' || has(ev.source_ref))) {
+    console.log(`Source: ${ev.source}${has(ev.source_ref) ? ` ${ev.source_ref}` : ''}`);
+  }
+  if (ev.details && Object.keys(ev.details).length) console.log(`Details: ${JSON.stringify(ev.details)}`);
+  for (const a of ev.archive || []) console.log(`Completed TODO: ${a.todo_name} (${a.completion_date})`);
+  for (const t of ev.follow_ups || []) {
+    console.log(`Follow-up TODO: ${t.name} [${t.status}]${t.due ? ` due ${t.due}` : ''}`);
+  }
+  if (has(ev.notes)) console.log(`\n${ev.notes}`);
+}
+
+async function handleEvent(storage, action, rest, args, format) {
+  if (!action || action === 'help') { showHelp('event'); return; }
+  const id = rest[0];
+  const needId = (usage) => { if (!id) fail(`Usage: ${usage}`); };
+  if (action === 'record') {
+    const command = 'event record';
+    let fields;
+    let nameOf;
+    if (args.file !== undefined) {
+      const given = Object.keys(EVENT_RECORD_FLAGS).filter((f) => args[f] !== undefined);
+      if (given.length) {
+        fail(`${command}: --file and ${given.map(flagName).join(', ')} are mutually exclusive: ` +
+          'put every field in the file.');
+      }
+      fields = await readEventFile(args.file, command, '--file', EVENT_FILE_FIELDS);
+      nameOf = (col) => col;
+    } else {
+      fields = eventFieldsFromFlags(args, EVENT_RECORD_FLAGS);
+      nameOf = flagNamer(EVENT_RECORD_FLAGS);
+    }
+    const missing = ['kind', 'title'].filter((c) => !fields[c]).map(nameOf);
+    if (missing.length) fail(`Usage: ${FLAG_SPEC.event.record.usage}\n${command}: missing ${missing.join(', ')}`);
+    if (fields.occurred_on === undefined || fields.occurred_on === null) fields.occurred_on = localDate();
+    checkEventFields(fields, command, nameOf);
+    const ev = await storage.recordEvent(fields);
+    await audit(storage, 'record', 'event', ev.id, `${ev.kind}: ${ev.title}`);
+    if (format === 'json') { output(ev, format); return; }
+    console.log(`Recorded: ${ev.kind} ${ev.occurred_on} ${ev.title} [${shortId(ev.id)}]`);
+  } else if (action === 'list') {
+    const command = 'event list';
+    if (args.until === '') fail(`${command}: --until requires a non-empty value`);
+    assertDateFlag(command, '--since', args.since);
+    assertDateFlag(command, '--until', args.until);
+    if (args.since && args.until && args.since > args.until) {
+      fail(`${command}: --since ${args.since} is after --until ${args.until}`);
+    }
+    const filters = {};
+    for (const key of ['kind', 'since', 'until', 'vendor', 'asset']) {
+      if (args[key] !== undefined) filters[key] = args[key];
+    }
+    if (args.limit !== undefined) {
+      if (!/^\d+$/.test(args.limit) || Number(args.limit) < 1) {
+        fail(`${command}: --limit must be a whole number of at least 1, got "${args.limit}"`);
+      }
+      filters.limit = Number(args.limit);
+    }
+    const events = await storage.listEvents(filters);
+    if (format === 'json') { output(events, format); return; }
+    if (!events.length) { console.log('No events.'); return; }
+    for (const ev of events) console.log(formatEventLine(ev));
+  } else if (action === 'get') {
+    needId(FLAG_SPEC.event.get.usage);
+    const ev = await storage.getEvent(await resolveEventArg(storage, id));
+    if (!ev) fail(`Event '${id}' not found`);
+    if (format === 'json') output(ev, format);
+    else printEvent(ev);
+  } else if (action === 'pay') {
+    const command = 'event pay';
+    needId(FLAG_SPEC.event.pay.usage);
+    const fieldFlags = ['paidOn', 'paidAmount', 'paymentRef'].filter((f) => args[f] !== undefined);
+    if (args.clear && fieldFlags.length) {
+      fail(`${command}: --clear removes the payment, so it can't be combined with ${fieldFlags.map(flagName).join(', ')}`);
+    }
+    if (args.paidOn !== undefined) assertPastDate(command, '--paid-on', args.paidOn);
+    const paidAmount = args.paidAmount !== undefined ? parseAmount(command, '--paid-amount', args.paidAmount) : undefined;
+    const eventId = await resolveEventArg(storage, id);
+    const ev = await storage.getEvent(eventId);
+    if (!ev) fail(`Event '${id}' not found`);
+    let changes;
+    if (args.clear) {
+      changes = { paid_on: null, paid_amount: null, payment_ref: null };
+    } else if (ev.paid_on) {
+      // A correction: change only what was given.
+      if (!fieldFlags.length) {
+        fail(`${command}: "${ev.title}" is already paid on ${ev.paid_on}. Pass --paid-on, --paid-amount or ` +
+          '--payment-ref to correct it, or --clear to remove the payment.');
+      }
+      changes = {};
+      if (args.paidOn !== undefined) changes.paid_on = args.paidOn;
+      if (paidAmount !== undefined) changes.paid_amount = paidAmount;
+      if (args.paymentRef !== undefined) changes.payment_ref = args.paymentRef;
+    } else {
+      changes = { paid_on: args.paidOn || localDate() };
+      const amount = paidAmount !== undefined ? paidAmount : ev.amount;
+      if (amount !== null && amount !== undefined) changes.paid_amount = Number(amount);
+      if (args.paymentRef !== undefined) changes.payment_ref = args.paymentRef;
+    }
+    const paid = await storage.payEvent(eventId, changes);
+    await audit(storage, 'pay', 'event', eventId, args.clear ? 'cleared' : Object.keys(changes).join(', '));
+    if (format === 'json') { output(paid, format); return; }
+    if (args.clear) {
+      console.log(`Cleared the payment of: ${paid.title} [${shortId(eventId)}]`);
+    } else {
+      const amount = paid.paid_amount !== null && paid.paid_amount !== undefined ? `, ${formatMoney(paid.paid_amount)}` : '';
+      console.log(`Paid: ${paid.title} on ${paid.paid_on}${amount} [${shortId(eventId)}]`);
+    }
+  } else if (action === 'delete') {
+    needId(FLAG_SPEC.event.delete.usage);
+    const result = await storage.deleteEvent(await resolveEventArg(storage, id));
+    await audit(storage, 'delete', 'event', result.id, result.title);
+    if (format === 'json') { output(result, format); return; }
+    console.log(`Deleted event: ${result.title} [${shortId(result.id)}]`);
+  } else if (action === 'kinds') {
+    const kinds = await storage.listEventKinds();
+    if (format === 'json') { output(kinds, format); return; }
+    for (const k of kinds) console.log(`- ${k.kind} — ${k.description}`);
+  } else {
+    console.error(`Unknown event action: ${action}\n`);
+    showHelp('event');
     process.exit(1);
   }
 }
@@ -1482,7 +1898,7 @@ async function main() {
           process.exit(1);
         }
         assertNotesFlags(args, 'todo create');
-        const result = await storage.createTodo({
+        const fields = {
           name: args.name,
           summary: args.summary || '',
           status: args.status,
@@ -1492,7 +1908,9 @@ async function main() {
           scheduled_date: args.scheduledDate,
           blocked_by: args.blockedBy,
           notes: await readNotesInput(args, 'todo create'),
-        });
+        };
+        if (args.eventId) fields.event_id = await resolveEventArg(storage, args.eventId);
+        const result = await storage.createTodo(fields);
         await audit(storage, 'create', 'todo', result.name, args.summary);
         if (format === 'json') {
           output(result, format);
@@ -1507,7 +1925,7 @@ async function main() {
             `Usage: todo update <name> --<field> <value> [...]\n` +
             `Nothing to update: no field flag was given, so this would be a no-op write ` +
             `reported as success. Pass at least one of ` +
-            `--summary/--status/--priority/--category/--due/--scheduled-date/--blocked-by, ` +
+            `--summary/--status/--priority/--category/--due/--scheduled-date/--blocked-by/--event-id, ` +
             `or --field notes with --file/--stdin/--clear.`,
           );
           process.exit(1);
@@ -1528,6 +1946,9 @@ async function main() {
         if (args.due !== undefined) changes.due = args.due || null;
         if (args.scheduledDate !== undefined) changes.scheduled_date = args.scheduledDate || null;
         if (args.blockedBy !== undefined) changes.blocked_by = args.blockedBy || null;
+        if (args.eventId !== undefined) {
+          changes.event_id = args.eventId === '' ? null : await resolveEventArg(storage, args.eventId);
+        }
         const notes = await readNotesInput(args, 'todo update');
         if (notes !== undefined && args.append) {
           // Append without making the caller re-send (and risk mangling) the existing body.
@@ -1607,7 +2028,8 @@ async function main() {
         // a recurring TODO's next occurrence.
         const result = await storage.completeTodo(name, {
           summaryText: args.summaryText,
-          completionDate: args.completionDate,
+          // Local today, not the database's UTC current_date.
+          completionDate: args.completionDate || localDate(),
           outcome: 'done',
         });
         await audit(storage, 'archive', 'todo', name, args.summaryText);
@@ -1618,13 +2040,18 @@ async function main() {
         if (!name) { console.error(`Usage: ${FLAG_SPEC.todo[action].usage}`); process.exit(1); }
         assertDateFlag('todo complete', '--date', args.date);
         const outcome = action === 'skip' ? 'skipped' : 'done';
-        const options = action === 'skip'
-          ? { summaryText: args.summaryText, outcome }
-          : { completionDate: args.date, summaryText: args.summaryText, outcome };
+        // The date is local today unless given: the database's current_date
+        // is UTC, already tomorrow on a Pacific evening.
+        const completionDate = (action === 'complete' && args.date) || localDate();
+        const event = action === 'complete' ? await completionEventFromArgs(args, completionDate) : undefined;
+        const options = { completionDate, summaryText: args.summaryText, outcome };
+        if (event) options.event = event;
         const result = await storage.completeTodo(name, options);
         await audit(storage, action, 'todo', name, args.summaryText);
-        if (format === 'json') output(result, format);
-        else printCompletion(action === 'skip' ? 'Skipped' : 'Completed', result);
+        if (result.event_id) await audit(storage, 'record', 'event', result.event_id, `${event.kind}: ${event.title}`);
+        if (format === 'json') { output(result, format); return; }
+        printCompletion(action === 'skip' ? 'Skipped' : 'Completed', result);
+        if (result.event_id) console.log(`Event: ${event.kind} "${event.title}" [${shortId(result.event_id)}]`);
       } else if (action === 'upcoming') {
         let from = null;
         let to;
@@ -1892,6 +2319,8 @@ async function main() {
       console.log(formatBackupResult(result));
     } else if (resource === 'recurrence') {
       await handleRecurrence(storage, action, rest, args, format);
+    } else if (resource === 'event') {
+      await handleEvent(storage, action, rest, args, format);
     } else if (resource === 'job') {
       await handleJob(storage, action, rest, args, format);
     } else if (resource === 'scheduler') {

@@ -24,6 +24,13 @@ const mockStorage = {
   exportAll: jest.fn(),
   checkIntegrity: jest.fn(),
   promoteScheduled: jest.fn(),
+  recordEvent: jest.fn(),
+  listEvents: jest.fn(),
+  resolveEventId: jest.fn(),
+  getEvent: jest.fn(),
+  payEvent: jest.fn(),
+  deleteEvent: jest.fn(),
+  listEventKinds: jest.fn(),
   createRecurrence: jest.fn(),
   updateRecurrence: jest.fn(),
   stopRecurrence: jest.fn(),
@@ -95,10 +102,11 @@ describe('todo complete', () => {
     expect(output).toContain('Next: fridge due 2027-05-20 [scheduled, shows up 2027-05-13]');
   });
 
-  test('works for a one-off with no flags (date and summary default in the database)', async () => {
+  test('works for a one-off with no flags (the date is local today; the summary defaults in the database)', async () => {
+    // Not the database's current_date: that is UTC, a day ahead on a Pacific evening.
     mockStorage.completeTodo.mockResolvedValue({ name: 'x', year_month: '2026_11', outcome: 'done', next: null, rule_stopped: false });
     const { output } = await runCLI(['todo', 'complete', 'x']);
-    expect(mockStorage.completeTodo).toHaveBeenCalledWith('x', { completionDate: undefined, summaryText: undefined, outcome: 'done' });
+    expect(mockStorage.completeTodo).toHaveBeenCalledWith('x', { completionDate: localDate(), summaryText: undefined, outcome: 'done' });
     expect(output).toBe('Completed: x -> 2026_11');
   });
 
@@ -141,7 +149,7 @@ describe('todo skip', () => {
   test('completes with outcome skipped', async () => {
     mockStorage.completeTodo.mockResolvedValue({ name: 'fridge', year_month: '2026_11', outcome: 'skipped', next: NEXT });
     const { output } = await runCLI(['todo', 'skip', 'fridge', '--summary-text', 'Still clean']);
-    expect(mockStorage.completeTodo).toHaveBeenCalledWith('fridge', { summaryText: 'Still clean', outcome: 'skipped' });
+    expect(mockStorage.completeTodo).toHaveBeenCalledWith('fridge', { completionDate: localDate(), summaryText: 'Still clean', outcome: 'skipped' });
     expect(output).toContain('Skipped: fridge -> 2026_11');
     expect(output).toContain('Next: fridge due 2027-05-20');
   });
