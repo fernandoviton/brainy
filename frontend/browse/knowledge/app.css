@@ -290,3 +290,17 @@ main {
   border: 1px solid #C4652A;
   box-shadow: 0 0 0 3px rgba(196, 101, 42, 0.15);
 }
+
+/* History section: events that name this entry (see ../history/) */
+.card-history { margin-top: 1rem; padding-top: 0.6rem; border-top: 1px solid var(--border-light); }
+.card-history h3 { font-family: var(--font-display); font-size: 1rem; margin: 0 0 0.4rem; color: var(--ink); }
+.card-history ul { list-style: none; margin: 0; padding: 0; }
+.card-history li { margin: 0.15rem 0; font-size: 0.9rem; }
+.card-history .history-link { color: var(--ink); text-decoration: none; display: flex; flex-wrap: wrap; gap: 0.2rem 0.6rem; align-items: baseline; }
+.card-history .history-link:hover .history-title { text-decoration: underline; color: var(--terracotta); }
+.card-history .history-date { color: var(--ink-light); font-variant-numeric: tabular-nums; }
+.card-history .history-kind { font-size: 0.75rem; padding: 0 0.35rem; border-radius: 4px; background: var(--cream-dark); color: var(--ink-light); }
+.card-history .history-title { font-weight: 600; }
+.card-history .history-who, .card-history .history-amount { color: var(--ink-light); }
+.card-history .history-unpaid { color: #b23a3a; }
+.card-history .history-paid { color: var(--sage); }

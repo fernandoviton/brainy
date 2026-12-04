@@ -8,6 +8,10 @@ const utilsCode = fs.readFileSync(
   path.join(__dirname, '../../../frontend/utils.js'),
   'utf8'
 );
+const historyCoreCode = fs.readFileSync(
+  path.join(__dirname, '../../../frontend/browse/history/core.js'),
+  'utf8'
+);
 const appCode = fs.readFileSync(
   path.join(__dirname, '../../../frontend/browse/knowledge/app.js'),
   'utf8'
@@ -105,6 +109,7 @@ function loadApp(rows, opts) {
   };
   vm.createContext(ctx);
   vm.runInContext(utilsCode, ctx);
+  vm.runInContext(historyCoreCode, ctx);
   vm.runInContext(appCode, ctx);
 
   return { ctx, dom, mockAuth, mockFrom, getAuthCallback: () => authCallback };
@@ -298,7 +303,9 @@ const selectColumns = (q) => q.select.split(',').map((s) => s.trim());
 //   content: { [id]: content },            detail rows; an id missing here returns no row
 //   attachments: { [knowledgeId]: [...] },
 //   refs: { knowledge: [paths], todos: [names] },  what the reference index sees
-//   errors: { list, detail, attachments },  an error object to return (data still sent)
+//   events: [...],                         brainy_events rows (the History section)
+//   errors: { list, detail, attachments, events },  an error object to return (data still sent)
+//   late: { events: true },                answer that kind after the others (a few ticks later)
 // }
 function buildFakeClient(fixture) {
   const queries = [];
@@ -307,6 +314,7 @@ function buildFakeClient(fixture) {
   const refs = fixture.refs || {};
 
   function kind(q) {
+    if (q.table === 'brainy_events') return 'events';
     if (q.table === 'brainy_knowledge' && /\bcontent\b/.test(q.select)) return 'detail';
     if (q.table === 'brainy_knowledge' && /\bsummary\b/.test(q.select)) return 'list';
     if (q.table === 'brainy_knowledge_attachments') return 'attachments';
@@ -322,6 +330,7 @@ function buildFakeClient(fixture) {
           : [];
       case 'list': return fixture.rows || [];
       case 'attachments': return (fixture.attachments || {})[eq.knowledge_id] || [];
+      case 'events': return fixture.events || [];
       default:
         if (q.table === 'brainy_knowledge') return (refs.knowledge || []).map((p) => ({ path: p }));
         if (q.table === 'brainy_todos') return (refs.todos || []).map((n) => ({ name: n }));
@@ -350,7 +359,11 @@ function buildFakeClient(fixture) {
           eq(col, val) { q.eq.push([col, val]); return chain; },
           then(ok, fail) {
             const error = (fixture.errors || {})[kind(q)] || null;
-            return Promise.resolve({ data: respond(q), error }).then(ok, fail);
+            const result = { data: respond(q), error };
+            const wait = (fixture.late || {})[kind(q)]
+              ? new Promise((r) => setImmediate(() => setImmediate(r)))
+              : Promise.resolve();
+            return wait.then(() => result).then(ok, fail);
           },
         };
         return chain;
@@ -390,6 +403,7 @@ async function loadPage(fixture, opts) {
   if (opts.marked) win.marked = opts.marked;
   if (opts.DOMPurify) win.DOMPurify = opts.DOMPurify;
   win.eval(utilsCode);
+  win.eval(historyCoreCode);
   win.eval(appCode);
   const auth = async (session) => { fake.client.auth._cb(session ? 'SIGNED_IN' : 'SIGNED_OUT', session); await settle(); };
   if (!opts.signedOut) await auth({ user: { id: 'u' } });
@@ -759,6 +773,7 @@ describe('browse knowledge - queries (real code)', () => {
 
     // Guard against passing vacuously: each kind of query ran and selects what the page reads.
     const selected = (k) => page.queriesOf(k).flatMap(selectColumns);
+    expect(selected('events')).toEqual(expect.arrayContaining(['id', 'kind', 'occurred_on', 'title', 'vendor', 'asset', 'amount', 'paid_on']));
     expect(selected('list')).toEqual(expect.arrayContaining(['id', 'path', 'topic', 'summary', 'updated_at']));
     expect(selected('detail')).toEqual(expect.arrayContaining(['id', 'content']));
     expect(selected('attachments')).toEqual(expect.arrayContaining(['filename', 'storage_path']));
@@ -896,5 +911,115 @@ describe('browse knowledge - page behaviour (real DOM)', () => {
     await page.auth(null);
     expect(content.style.display).toBe('none');
     expect(auth.style.display).toBe('block');
+  });
+});
+
+describe('browse knowledge - History section (real DOM)', () => {
+  // Invented names. The entry's H1 is decorated; events name it more briefly.
+  const PLUMBER = 'contractors/demo-plumbing.md';
+  const plumber = (extra) => Object.assign({
+    rows: [entry('k1', PLUMBER), entry('k2', 'home/other.md')],
+    content: { k1: '# The Demo Plumbing Co LLC\n\nPhone: 555-0100', k2: '# Something else' },
+    events: [
+      ev('e1', { occurred_on: '2030-01-05', title: 'Fixed the demo faucet', vendor: 'Demo Plumbing', amount: 120 }),
+      ev('e2', { occurred_on: '2030-03-01', title: 'Replaced the example water heater', vendor: 'The Demo Plumbing Co LLC',
+        asset: 'Example water heater', amount: 1500, paid_on: '2030-03-05' }),
+      ev('e3', { occurred_on: '2030-02-01', title: 'Unrelated electrical work', vendor: 'Sample Electric' }),
+    ],
+  }, extra);
+  function ev(id, extra) {
+    return Object.assign({ id, kind: 'job', occurred_on: '2030-01-01', title: 'Demo ' + id, vendor: null, asset: null,
+      amount: null, paid_on: null, created_at: '2030-01-01T00:00:00Z' }, extra);
+  }
+  const lines = (detail) => [...detail.querySelectorAll('.card-history li')];
+
+  test('lists the events naming the entry, newest first, each linking to the History page', async () => {
+    const page = await loadPage(plumber());
+    const detail = await page.expand(PLUMBER);
+    const section = detail.querySelector('section.card-history');
+    expect(section.querySelector('h3').textContent).toBe('History');
+    expect(lines(detail).map((li) => li.querySelector('a').getAttribute('href')))
+      .toEqual(['../history/#event=e2', '../history/#event=e1']);
+    const [newest, older] = lines(detail).map((li) => li.textContent);
+    expect(newest).toContain('2030-03-01');
+    expect(newest).toContain('job');
+    expect(newest).toContain('Replaced the example water heater');
+    expect(newest).toContain('Example water heater');
+    expect(newest).toContain('$1,500.00');
+    expect(newest).toContain('Paid 2030-03-05');
+    expect(older).toContain('$120.00');
+    expect(older).toContain('Unpaid');
+    // Right after the content.
+    expect(detail.querySelector('.card-content').nextElementSibling.contains(section)).toBe(true);
+  });
+
+  test('an entry no event names has no History section', async () => {
+    const page = await loadPage(plumber());
+    const detail = await page.expand('home/other.md');
+    expect(detail.querySelector('.card-content').textContent).toContain('Something else');
+    expect(detail.querySelector('.card-history')).toBeNull();
+  });
+
+  test('events are loaded once per page load, however many cards are expanded', async () => {
+    const page = await loadPage(plumber());
+    await page.expand(PLUMBER);
+    await page.expand('home/other.md');
+    expect(page.queriesOf('events')).toHaveLength(1);
+    const q = page.queriesOf('events')[0];
+    expect(q.order).toEqual([['occurred_on', { ascending: false }]]);
+    expect(q.limit).toEqual([[5000]]);
+  });
+
+  test('a failed events query (e.g. setup.sql not run yet) shows no section and no error', async () => {
+    const page = await loadPage(plumber({ errors: { events: { message: 'relation "brainy_events" does not exist' } } }));
+    const detail = await page.expand(PLUMBER);
+    expect(detail.querySelector('.card-content').textContent).toContain('The Demo Plumbing Co LLC');
+    expect(detail.querySelector('.card-history')).toBeNull();
+    expect(page.doc.getElementById('status-msg').textContent).toBe('');
+  });
+
+  test('the section survives attachments rendering first (regression: innerHTML += re-created the detail)', async () => {
+    const page = await loadPage(plumber({
+      attachments: { k1: [{ id: 'a1', filename: 'w9.pdf', storage_path: 'files/w9.pdf' }] },
+      late: { events: true },
+    }));
+    const detail = await page.expand(PLUMBER);
+    await settle();
+    expect(detail.querySelector('.card-attachments [data-storage-path]').textContent).toBe('w9.pdf');
+    expect(lines(detail)).toHaveLength(2);
+  });
+
+  test('re-expanding a card after a search re-renders the section from the cache', async () => {
+    const page = await loadPage(plumber());
+    await page.expand(PLUMBER);
+    page.search('plumbing');
+    expect(page.cardFor(PLUMBER).querySelector('.card-detail')).toBeNull();
+    const detail = await page.expand(PLUMBER);
+    expect(lines(detail)).toHaveLength(2);
+    expect(page.queriesOf('events')).toHaveLength(1);
+    expect(page.queriesOf('detail')).toHaveLength(1);
+  });
+
+  test('a different user signing in reloads the events', async () => {
+    const fixture = plumber();
+    const page = await loadPage(fixture);
+    await page.expand(PLUMBER);
+    fixture.events = [];
+    await page.auth(null);
+    await page.auth({ user: { id: 'someone-else' } });
+    const detail = await page.expand(PLUMBER);
+    expect(page.queriesOf('events')).toHaveLength(2);
+    expect(detail.querySelector('.card-history')).toBeNull();
+  });
+
+  test('event titles and names are escaped, not parsed as HTML', async () => {
+    const hostile = '<img src=x onerror=alert(1)>"\'';
+    const page = await loadPage(plumber({
+      events: [ev('e"1', { title: hostile, vendor: 'Demo Plumbing', asset: hostile })],
+    }));
+    const detail = await page.expand(PLUMBER);
+    expect(detail.querySelector('.card-history img')).toBeNull();
+    expect(lines(detail)[0].textContent).toContain(hostile);
+    expect(lines(detail)[0].querySelector('a').getAttribute('href')).toBe('../history/#event=e%221');
   });
 });

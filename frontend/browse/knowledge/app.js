@@ -18,6 +18,13 @@ var _itemsByPath = {};
 var _detailCache = {};
 var _attachmentCache = {};
 
+// Events, for the History section on entries they name (HistoryCore in
+// ../history/core.js matches them). Loaded once per sign-in; capped like the
+// History page.
+var EVENT_LIMIT = 5000;
+var EVENT_INDEX_COLUMNS = 'id, kind, occurred_on, title, vendor, asset, amount, paid_on, created_at';
+var _eventIndexPromise = null;
+
 function showStatus(message, className) {
   statusMsg.textContent = message;
   statusMsg.className = className;
@@ -81,6 +88,7 @@ function loadKnowledge() {
     for (var i = 0; i < _items.length; i++) _itemsByPath[_items[i].path] = _items[i];
     _detailCache = {};
     _attachmentCache = {};
+    _eventIndexPromise = null;
     renderKnowledge(_items);
     handleDeepLink();
   });
@@ -226,7 +234,7 @@ function ensureDetail(card, item) {
 
 function loadDetail(item, detailEl) {
   if (_detailCache[item.path] !== undefined) {
-    renderDetail(_detailCache[item.path], detailEl);
+    renderDetail(_detailCache[item.path], detailEl, item);
     loadAttachments(item.id, detailEl);
     return;
   }
@@ -237,12 +245,12 @@ function loadDetail(item, detailEl) {
     .then(function (result) {
       var row = (!result.error && result.data && result.data[0]) ? result.data[0] : {};
       _detailCache[item.path] = row;
-      renderDetail(row, detailEl);
+      renderDetail(row, detailEl, item);
       loadAttachments(item.id, detailEl);
     });
 }
 
-function renderDetail(row, detailEl) {
+function renderDetail(row, detailEl, item) {
   var html = '';
   if (row.content) {
     html += '<div class="card-content">' + renderMarkdown(row.content) + '</div>';
@@ -250,7 +258,64 @@ function renderDetail(row, detailEl) {
     html += '<div class="detail-empty">No content.</div>';
   }
   detailEl.innerHTML = html;
+  // Filled by renderHistory when events name this entry, so the section sits
+  // right after the content whichever query answers first.
+  var historySlot = document.createElement('div');
+  historySlot.className = 'card-history-slot';
+  detailEl.appendChild(historySlot);
   loadReferenceIndex(db).then(function (index) { linkifyReferences(detailEl, index); });
+  renderHistory(item, row, historySlot);
+}
+
+// Resolves to every event (newest first), or [] if they can't be read (e.g.
+// before setup.sql has created brainy_events): the section just doesn't show.
+function loadEventIndex() {
+  if (_eventIndexPromise) return _eventIndexPromise;
+  _eventIndexPromise = new Promise(function (resolve) {
+    try {
+      db.from('brainy_events')
+        .select(EVENT_INDEX_COLUMNS)
+        .order('occurred_on', { ascending: false })
+        .limit(EVENT_LIMIT)
+        .then(function (result) {
+          resolve((result && !result.error && result.data) || []);
+        }, function () { resolve([]); });
+    } catch (e) {
+      resolve([]);
+    }
+  });
+  return _eventIndexPromise;
+}
+
+// The events whose vendor or asset is this entry's name (its H1 or file
+// name, or a run of whole words in them), one line each, linking to the
+// History page.
+function renderHistory(item, row, slotEl) {
+  if (!item || !slotEl || typeof HistoryCore === 'undefined') return;
+  var names = HistoryCore.entryNames(item.path, row.content);
+  loadEventIndex().then(function (events) {
+    var matches = HistoryCore.sortEvents(events.filter(function (e) {
+      return HistoryCore.eventMatchesEntry(e, names);
+    }));
+    if (!matches.length) return;
+    var html = '<section class="card-history"><h3>History</h3><ul>';
+    for (var i = 0; i < matches.length; i++) {
+      var e = matches[i];
+      var pay = HistoryCore.paymentState(e);
+      var amount = HistoryCore.formatAmount(e.amount);
+      var who = [e.vendor, e.asset].filter(Boolean).join(' \u00b7 ');
+      html += '<li><a class="history-link" href="../history/#event=' + escapeHtml(encodeURIComponent(e.id)) + '">' +
+        '<span class="history-date">' + escapeHtml(HistoryCore.formatDay(e.occurred_on)) + '</span> ' +
+        '<span class="history-kind">' + escapeHtml(e.kind) + '</span> ' +
+        '<span class="history-title">' + escapeHtml(e.title) + '</span>' +
+        (who ? ' <span class="history-who">' + escapeHtml(who) + '</span>' : '') +
+        (amount ? ' <span class="history-amount">' + escapeHtml(amount) + '</span>' : '') +
+        (pay ? ' <span class="history-pay history-' + pay.state + '">' + escapeHtml(pay.text) + '</span>' : '') +
+        '</a></li>';
+    }
+    html += '</ul></section>';
+    slotEl.innerHTML = html;
+  });
 }
 
 function loadAttachments(knowledgeId, detailEl) {
@@ -272,7 +337,7 @@ function loadAttachments(knowledgeId, detailEl) {
 function renderAttachments(items, detailEl) {
   if (!items || items.length === 0) return;
 
-  var html = '<div class="card-attachments">';
+  var html = '';
   for (var i = 0; i < items.length; i++) {
     var item = items[i];
     if (item.storage_path) {
@@ -283,8 +348,12 @@ function renderAttachments(items, detailEl) {
       '</div>';
     }
   }
-  html += '</div>';
-  detailEl.innerHTML += html;
+  // Append, don't `detailEl.innerHTML +=`: that re-creates the whole detail
+  // and orphans anything still being filled in (the History section).
+  var block = document.createElement('div');
+  block.className = 'card-attachments';
+  block.innerHTML = html;
+  detailEl.appendChild(block);
 
-  resolveAttachmentLinks(detailEl, db.storage.from('brainy_files'));
+  resolveAttachmentLinks(block, db.storage.from('brainy_files'));
 }
