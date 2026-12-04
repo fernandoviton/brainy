@@ -1,6 +1,6 @@
 # Structured storage design
 
-**Status (2026-12-04):** steps 1 (`knowledge search`) and 2 (events and kinds) are built. Steps 3 (a read-only web view) and 4 (migration, with Fernando) are next. Bills and accounts are a separate design (TODO `design-bills`).
+**Status (2026-12-04):** steps 1 (`knowledge search`), 2 (events and kinds) and 3 (a read-only web view) are built. Step 4 (migration, with Fernando) is next. Bills and accounts are a separate design (TODO `design-bills`).
 
 ## Goal
 Move record-like data that **grows over time** out of markdown into structured tables. Markdown knowledge entries stay for everything else: prose, research, decisions, how-tos, the detailed findings behind any event, and **the things and people we deal with** (equipment, vendors). Agreed with Fernando on 2026-12-03, after an independent review. Revised the same day.
@@ -19,6 +19,7 @@ This is the **"What to record as an event"** section of `CLAUDE.md`, which `/add
 - Record when it's one of the kinds below **and** someone would plausibly look it up later (when did we last…, who did…, what did it cost…).
 - Don't record routine communication, reminders or anything already captured better as a knowledge entry.
 - Use the **same name** the knowledge entry uses for the vendor or asset (search knowledge first), so later text lookups find it. If there's no entry yet and the vendor or asset matters, create one.
+- **The name must be the entry's title (H1) or file name, or a run of whole words in it**, or the entry's History section won't show the event: "Bright Plumbing" for "# The Bright Plumbing Co LLC". For an asset use the slot's name ("condensate pump"), which survives replacements; the model number goes in the title or notes.
 - Put detailed findings in knowledge (and link the write-up in `knowledge_path`), not in `notes`.
 - Never record something that hasn't happened yet. That's a TODO.
 
@@ -123,7 +124,7 @@ Not in this plan: bills (TODO `design-bills`, which Fernando will start) and ful
 ## Risks
 - Data that can't be seen gets distrusted, so a web view is needed early.
 - Over-recording: agents logging everything. The guidance and "when in doubt, don't record" are the guard; review agent-created events in the job reports.
-- Name drift ("Bright Plumbing" vs "The Bright Plumbing Co LLC"): accepted. The guidance says to reuse the knowledge entry's name, and a case-insensitive text match still finds most variants.
+- Name drift ("Bright Plumbing" vs "The Bright Plumbing Co LLC"): accepted. The guidance says to reuse the knowledge entry's name, and a case-insensitive text match still finds most variants. The knowledge page's History section is stricter (whole words of the entry's H1 or file name), so an asset recorded by model number ("Liberty LCU-20S") doesn't show on `condensate-pumps.md`; the naming rule above is the guard, checked during the step-4 migration.
 - A period where contractor history lives in both markdown and events: keep it short by doing the migration in one sitting with Fernando, per vendor, replacing each markdown table with a pointer as it's verified in the web view.
 
 ## Where it lives
@@ -140,6 +141,11 @@ Not in this plan: bills (TODO `design-bills`, which Fernando will start) and ful
 - CLI: `event record|list|get|pay|delete|kinds`, `todo complete --event-kind … --event-title …` (or `--event-file`), `todo create/update --event-id`. `event pay` defaults to today and the event's amount. `todo complete`/`skip`/`archive` now default to the local date rather than the database's UTC date.
 - Completed follow-up TODOs keep their `event_id` in the archive snapshot; `event get` lists them.
 - Not built yet: attaching or uploading an event's file. The database lets `storage_path` change later for that command; the CLI doesn't set it at all for now, since a bad path couldn't be fixed and would break backups.
+
+### As built (step 3)
+- **History page** `frontend/browse/history/` (nav: History): every event newest first, read-only, loaded once (capped at 5000, with an "Incomplete list" warning) and filtered client-side by kind, vendor, asset, search text and since date, all kept in the hash (`#kind=job&vendor=…`). Vendor and asset filters match part of the name, like `event list --vendor`. A row expands in place (`#event=<id>`) to every field, notes, `details` JSON, the knowledge write-up, the attached file, and lazily the TODO it completed and its follow-up TODOs (`event_id`). A linked event the filters hide is pinned above the list. Mock mode on localhost uses `browse/history/fixture.js`.
+- **Knowledge page History section:** an expanded entry lists the events whose `vendor` or `asset` matches it, each linking to `#event=<id>`. The match runs the other way from the CLI's: the event's name (normalised: lowercase, punctuation to spaces, at least 3 characters) must be a run of whole words inside the entry's first H1 or its file name. Real H1s decorate the name ("# The Bright Plumbing Co LLC", "# Condensate pump (crawl space)"), so "the entry's name contains the event's" is the direction that works. If events can't be read, the section doesn't appear.
+- No SQL, storage or CLI changes: both read `brainy_events`, `brainy_event_kinds`, `brainy_archive_entries` and `brainy_todos` directly under RLS. Logic in `frontend/browse/history/core.js`; tests in `test/frontend/browse/history-core.test.js`, `history-page.test.js` and `knowledge.test.js`.
 
 ## Gaps knowingly left open
 Bills and accounts (`design-bills`), full-text search (`knowledge-full-text-search`), inventory counts, people and places tables, monitoring-style schedules, usage-based or conditional recurrences, notifications.

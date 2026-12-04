@@ -26,13 +26,15 @@ To test working-tree changes, serve `frontend/` over HTTP (opening the files as 
 cd frontend && python -m http.server 8080 --bind 127.0.0.1   # python3 on Linux/macOS
 ```
 
-Then open `http://127.0.0.1:8080/` (browse pages under `/browse/todos/`, `/browse/captures/`, `/browse/knowledge/`, `/browse/jobs/`). It serves working-tree files directly, so edits show up on a browser refresh — no restart needed.
+Then open `http://127.0.0.1:8080/` (browse pages under `/browse/todos/`, `/browse/captures/`, `/browse/knowledge/`, `/browse/history/`, `/browse/jobs/`). It serves working-tree files directly, so edits show up on a browser refresh — no restart needed.
 
-Deep linking: each browse page reads a hash param and auto-opens the matching item — `#todo=<name>`, `#capture=<id>`, `#knowledge=<path>`.
+Deep linking: each browse page reads a hash param and auto-opens the matching item — `#todo=<name>`, `#capture=<id>`, `#knowledge=<path>`, `#event=<id>`.
 
 The trip planner view lives at `/views/trip/#entry=<trip>/planner.md` (decisions, options, votes, calendar, map, budget over a knowledge entry; see `frontend/views/trip/README.md`). With no `config.local.js` it runs in **mock mode** on localhost against a fake fixture — handy for UI work without touching real data.
 
 The TODOs page (`/browse/todos/`) is a board: TODOs in columns by status, with a details drawer and an Archived view (see `frontend/README.md`). It also runs in mock mode with no `config.local.js`, against `browse/todos/fixture.js`.
+
+The History page (`/browse/history/`) lists events read-only, with filters in the hash and `#event=<id>` deep links (see `frontend/README.md`). It runs in mock mode too, against `browse/history/fixture.js`.
 
 `scripts/inject-config.js` bakes `SUPABASE_URL` / `SUPABASE_PUBLISHABLE_KEY` env vars into `config.js` for hosted deploys; not needed locally when `config.local.js` is present.
 
