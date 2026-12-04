@@ -57,7 +57,7 @@ function _renderPreview() {
   var html = '';
   for (var i = 0; i < _pendingFiles.length; i++) {
     html += '<div class="file-preview-item">' +
-      '<span>' + _pendingFiles[i].name + '</span>' +
+      '<span>' + escapeHtml(_pendingFiles[i].name) + '</span>' +
       '<button type="button" data-index="' + i + '" class="remove-file">\u00d7</button>' +
       '</div>';
   }

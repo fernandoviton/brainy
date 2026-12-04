@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { JSDOM } = require('jsdom');
 
 const flushPromises = () => new Promise(process.nextTick);
 
@@ -300,10 +301,9 @@ describe('browse captures - deep linking', () => {
       }),
     }, { hash: '#capture=cap-2' });
 
-    const card = { scrollIntoView: jest.fn() };
-    dom.elements['cards'].querySelector = jest.fn((sel) =>
-      sel === '[data-capture-id="cap-2"]' ? card : null
-    );
+    const other = { getAttribute: () => 'cap-1', scrollIntoView: jest.fn() };
+    const card = { getAttribute: (name) => (name === 'data-capture-id' ? 'cap-2' : null), scrollIntoView: jest.fn() };
+    dom.elements['cards'].querySelectorAll = jest.fn((sel) => (sel === '[data-capture-id]' ? [other, card] : []));
 
     authCallback('SIGNED_IN', { user: { id: '123' } });
     await flushPromises();
@@ -313,6 +313,7 @@ describe('browse captures - deep linking', () => {
     expect(html).not.toContain('card-text collapsed');
     expect(html).toContain('Show less');
     expect(card.scrollIntoView).toHaveBeenCalled();
+    expect(other.scrollIntoView).not.toHaveBeenCalled();
   });
 
   test('non-target long captures still render collapsed when a deep link is present', async () => {
@@ -708,6 +709,37 @@ describe('browse captures - switching filters keeps the search text', () => {
 
     expect(env.deleted).toContain('1');
     expect(env.cardsHtml()).not.toContain('Filler capture 2');
+  });
+});
+
+describe('browse captures - values with quotes stay inside their attributes', () => {
+  test('media storage paths and capture ids round-trip and inject no attribute', async () => {
+    const INJECT = 'x" onmouseover="alert(1)';
+    const fixtures = [{
+      id: 'cap"1', text: 'note', processed_at: null, created_at: '2026-04-01T00:00:00Z',
+      brainy_capture_media: [
+        { filename: 'a.png', content_type: 'image/png', storage_path: 'u/' + INJECT + '.png' },
+        { filename: 'b.pdf', content_type: 'application/pdf', storage_path: 'u/' + INJECT + '.pdf' },
+      ],
+    }];
+    const { authCallback, dom } = loadApp({
+      then: jest.fn().mockImplementation(function (cb) {
+        cb({ data: fixtures, error: null });
+        return Promise.resolve();
+      }),
+    });
+    dom.querySelector = () => null; // media links resolve later; only the markup matters here
+    authCallback('SIGNED_IN', { user: { id: '123' } });
+    await flushPromises();
+
+    const cards = JSDOM.fragment('<div>' + dom.elements['cards'].innerHTML + '</div>').firstChild;
+    expect(cards.querySelectorAll('[onmouseover]')).toHaveLength(0);
+    expect([...cards.querySelectorAll('.media-file')].map((m) => m.getAttribute('data-path')))
+      .toEqual(['u/' + INJECT + '.png', 'u/' + INJECT + '.pdf']);
+    const card = cards.querySelector('.card');
+    expect(card.id).toBe('capture=cap"1');
+    expect(card.getAttribute('data-capture-id')).toBe('cap"1');
+    expect(cards.querySelector('.delete-btn').getAttribute('data-capture-id')).toBe('cap"1');
   });
 });
 

@@ -1,8 +1,12 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { JSDOM } = require('jsdom');
 
 const flushPromises = () => new Promise((r) => setTimeout(r, 0));
+
+// Parse markup the page built as a string, the way the browser's innerHTML would.
+const parse = (html) => JSDOM.fragment('<div>' + html + '</div>').firstChild;
 
 const utilsCode = fs.readFileSync(path.join(__dirname, '../../../frontend/utils.js'), 'utf8');
 const appCode = fs.readFileSync(path.join(__dirname, '../../../frontend/browse/activity/app.js'), 'utf8');
@@ -41,7 +45,6 @@ function load({ runs = [], events = [], seen = null } = {}) {
   };
   vm.createContext(ctx);
   vm.runInContext(utilsCode, ctx);
-  vm.runInContext(`escapeHtml = function (s) { return s == null ? '' : String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); };`, ctx);
   vm.runInContext(appCode, ctx);
   return { elements, listeners, store, signIn: async () => { authCallback('SIGNED_IN', { user: { id: 'u' } }); await flushPromises(); } };
 }
@@ -94,5 +97,48 @@ describe('browse activity', () => {
     const env = load({});
     await env.signIn();
     expect(env.elements.cards.innerHTML).toContain('No agent reports yet');
+  });
+
+  describe('values with quotes stay inside their attributes', () => {
+    const INJECT = 'x" onmouseover="alert(1)';
+    const noInjected = (root) => expect(root.querySelectorAll('[onmouseover]')).toHaveLength(0);
+
+    test('a knowledge target links to that exact path', async () => {
+      const target = 'notes/' + INJECT + ' #50%.md';
+      const env = load({
+        runs: [run],
+        events: [{ run_id: 'r1', action: 'upsert', target_type: 'knowledge', target }],
+      });
+      await env.signIn();
+      const cards = parse(env.elements.cards.innerHTML);
+      noInjected(cards);
+      const a = cards.querySelector('.events a');
+      expect(a.textContent).toBe(target);
+      const href = a.getAttribute('href');
+      expect(href.startsWith('../knowledge/#knowledge=')).toBe(true);
+      // The knowledge page decodes the hash value with decodeURIComponent.
+      expect(decodeURIComponent(href.substring('../knowledge/#knowledge='.length))).toBe(target);
+    });
+
+    test('job name, run id and transcript path round-trip through their data attributes', async () => {
+      const r = { ...run, id: 'r"1', job_name: INJECT, transcript_path: 'u/job-runs/' + INJECT + '.jsonl' };
+      const env = load({ runs: [r] });
+      await env.signIn();
+      const filters = parse(env.elements.filters.innerHTML);
+      const cards = parse(env.elements.cards.innerHTML);
+      noInjected(filters);
+      noInjected(cards);
+      expect([...filters.querySelectorAll('[data-job]')].map((b) => b.getAttribute('data-job'))).toEqual(['', INJECT]);
+      expect(cards.querySelector('.card').getAttribute('data-run-id')).toBe('r"1');
+      expect(cards.querySelector('[data-transcript]').getAttribute('data-transcript')).toBe(r.transcript_path);
+    });
+
+    test('a status with quotes cannot add attributes to its badge', async () => {
+      const env = load({ runs: [{ ...run, status: INJECT }] });
+      await env.signIn();
+      const cards = parse(env.elements.cards.innerHTML);
+      noInjected(cards);
+      expect(cards.querySelector('.card-header .badge').textContent).toBe(INJECT);
+    });
   });
 });

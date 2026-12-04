@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { JSDOM } = require('jsdom');
 
 const flushPromises = () => new Promise((r) => setTimeout(r, 0));
 
@@ -49,7 +50,6 @@ function load({ jobs = [], state = [], reports = [], tablesMissing = false, seen
   };
   vm.createContext(ctx);
   vm.runInContext(utilsCode, ctx);
-  vm.runInContext(`escapeHtml = function (s) { return s == null ? '' : String(s).replace(/</g,'&lt;'); };`, ctx);
   vm.runInContext(healthCode, ctx);
   return {
     ctx,
@@ -96,6 +96,15 @@ describe('health banner and badges', () => {
     expect(env.inserted).toHaveLength(1);
     expect(env.inserted[0].innerHTML).toMatch(/not ticked for 5h/);
     expect(env.navLinks[3].children[0].textContent).toBe('1');
+  });
+
+  test('job names in the banner are escaped by the real escapeHtml, not parsed as HTML', async () => {
+    const name = '<b>x</b> & "q"';
+    const env = load({ jobs: [{ name, enabled: true, last_status: 'failed' }], state: [{ last_tick_at: ago(60e3) }] });
+    await env.signIn();
+    const banner = JSDOM.fragment('<div>' + env.inserted[0].innerHTML + '</div>').firstChild;
+    expect(banner.querySelector('b')).toBeNull();
+    expect(banner.textContent).toContain('Last run failed: ' + name);
   });
 
   test('healthy -> no banner', async () => {

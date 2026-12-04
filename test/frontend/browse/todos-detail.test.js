@@ -3,7 +3,14 @@
 const D = require('../../../frontend/browse/todos/detail');
 
 const md = (text) => '<md>' + text + '</md>';
-const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+// The real escapeHtml the page passes in, from frontend/utils.js (no DOM needed).
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const { JSDOM } = require('jsdom');
+const utilsCtx = vm.createContext({});
+vm.runInContext(fs.readFileSync(path.join(__dirname, '../../../frontend/utils.js'), 'utf8'), utilsCtx);
+const esc = utilsCtx.escapeHtml;
 
 describe('archiveRowToTodo', () => {
   test('maps an archive entry to a TODO-shaped row', () => {
@@ -59,6 +66,16 @@ describe('collateralHtml', () => {
     const out = html([{ filename: 'scan.pdf', content_type: 'application/pdf', storage_path: 'todos/1/scan.pdf' }]);
     expect(out).toContain('class="collateral-file-link" data-storage-path="todos/1/scan.pdf" data-content-type="application/pdf"');
     expect(out).toContain('scan.pdf');
+  });
+  test('a storage path and content type with quotes round-trip through their attributes', () => {
+    const INJECT = 'x" onmouseover="alert(1)';
+    const item = { filename: INJECT + '.pdf', content_type: 'application/' + INJECT, storage_path: 'todos/1/' + INJECT + '.pdf' };
+    const root = JSDOM.fragment('<div>' + html([item]) + '</div>').firstChild;
+    expect(root.querySelectorAll('[onmouseover]')).toHaveLength(0);
+    const link = root.querySelector('[data-storage-path]');
+    expect(link.getAttribute('data-storage-path')).toBe(item.storage_path);
+    expect(link.getAttribute('data-content-type')).toBe(item.content_type);
+    expect(link.textContent).toBe(item.filename);
   });
   test('legacy archive entries say their content was not preserved', () => {
     expect(html([{ filename: 'old.pdf', legacy: true }])).toContain('(content not preserved)');

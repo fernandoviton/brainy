@@ -107,8 +107,8 @@ function renderTickPanel(state) {
     (state.host ? ' on <strong>' + escapeHtml(state.host) + '</strong>' : '') + '</div>';
   var u = state.usage;
   if (u && u.weekly && u.session) {
-    html += '<div class="tick-line">Session ' + u.session.percent + '% (resets ' + escapeHtml(fmtTime(u.session.resets_at)) + ') · ' +
-      'Weekly ' + u.weekly.percent + '% (resets ' + escapeHtml(fmtTime(u.weekly.resets_at)) + ')</div>';
+    html += '<div class="tick-line">Session ' + Number(u.session.percent) + '% (resets ' + escapeHtml(fmtTime(u.session.resets_at)) + ') · ' +
+      'Weekly ' + Number(u.weekly.percent) + '% (resets ' + escapeHtml(fmtTime(u.weekly.resets_at)) + ')</div>';
   }
   if (state.usage_error) {
     html += '<div class="tick-line tick-error">Usage unavailable: ' + escapeHtml(state.usage_error) + '</div>';

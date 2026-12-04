@@ -196,8 +196,14 @@ function handleDeepLink() {
 }
 
 function scrollToCapture(id) {
-  var card = cardsEl.querySelector('[data-capture-id="' + id + '"]');
-  if (card && card.scrollIntoView) card.scrollIntoView();
+  // Compare attributes rather than build a selector from the hash value.
+  var cards = cardsEl.querySelectorAll('[data-capture-id]');
+  for (var i = 0; i < cards.length; i++) {
+    if (cards[i].getAttribute('data-capture-id') === String(id)) {
+      if (cards[i].scrollIntoView) cards[i].scrollIntoView();
+      return;
+    }
+  }
 }
 
 if (searchEl) {

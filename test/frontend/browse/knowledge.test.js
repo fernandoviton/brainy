@@ -132,7 +132,7 @@ describe('browse knowledge - live search', () => {
     const afterCount = env.mockFrom.mock.calls.filter((c) => c[0] === 'brainy_knowledge').length;
     expect(afterCount).toBe(beforeCount);
 
-    // Mock escapeHtml strips text content, so count cards by class marker
+    // The stub DOM has no parser, so count cards by class marker in the markup
     const cardCount = (s) => (s.match(/class="card"/g) || []).length;
     expect(cardCount(env.dom.elements['cards'].innerHTML)).toBe(1);
   });
@@ -193,38 +193,7 @@ describe('browse knowledge - deep linking', () => {
     env.getAuthCallback()('SIGNED_IN', { user: { id: 'u' } });
     await flushPromises();
 
-    // The mock escapeHtml strips text, so assert the anchor id prefix is present
-    expect(env.dom.elements['cards'].innerHTML).toContain('id="knowledge=');
-  });
-
-  test('hash #knowledge=<path> expands the matching card on load and scrolls to it', async () => {
-    const env = loadApp(sampleRows, { hash: '#knowledge=tools/git/rebase.md' });
-    const card = makeCard();
-    env.dom.elements['cards'].querySelector = jest.fn((sel) =>
-      sel.indexOf('tools/git/rebase.md') !== -1 ? card : null
-    );
-
-    env.getAuthCallback()('SIGNED_IN', { user: { id: 'u' } });
-    await flushPromises();
-
-    expect(card.classList.add).toHaveBeenCalledWith('card-expanded');
-    // A detail fetch for the linked entry's id was issued
-    const detailChain = env.mockFrom.mock.results[1].value;
-    expect(detailChain.eq).toHaveBeenCalledWith('id', '2');
-    expect(card.scrollIntoView).toHaveBeenCalled();
-  });
-
-  test('URL-encoded path in the hash is decoded before lookup', async () => {
-    const env = loadApp(sampleRows, { hash: '#knowledge=tools%2Fgit%2Frebase.md' });
-    const card = makeCard();
-    env.dom.elements['cards'].querySelector = jest.fn((sel) =>
-      sel.indexOf('tools/git/rebase.md') !== -1 ? card : null
-    );
-
-    env.getAuthCallback()('SIGNED_IN', { user: { id: 'u' } });
-    await flushPromises();
-
-    expect(card.classList.add).toHaveBeenCalledWith('card-expanded');
+    expect(env.dom.elements['cards'].innerHTML).toContain('id="knowledge=tools/git/rebase.md"');
   });
 
   test('expanding a card writes #knowledge=<path> to the URL', async () => {
@@ -307,7 +276,7 @@ describe('logout', () => {
 });
 
 // ── Real-DOM harness ─────────────────────────────────────────────
-// The harness above stubs the DOM, so escapeHtml returns '' and nothing can be
+// The harness above stubs the DOM, so nothing is parsed and nothing can be
 // clicked. The tests below run the same real utils.js + app.js inside jsdom,
 // with the page's own index.html markup and a fake Supabase client that
 // answers each query from a fixture and records what was asked for.
@@ -519,6 +488,17 @@ describe('browse knowledge - card rendering (real DOM)', () => {
     expect(card.querySelector('.card-path').textContent).toBe(p);
   });
 
+  test('a path with quotes round-trips through data-knowledge-path and id, and injects no attribute', async () => {
+    const p = 'notes/x" onmouseover="alert(1) \'y\'.md';
+    const page = await loadPage({ rows: [entry('1', p)] });
+    const card = page.cards()[0];
+    expect(page.cards()).toHaveLength(1);
+    expect(card.getAttribute('data-knowledge-path')).toBe(p);
+    expect(card.id).toBe('knowledge=' + p);
+    expect(card.getAttributeNames().sort()).toEqual(['class', 'data-knowledge-path', 'id']);
+    expect(page.doc.querySelectorAll('[onmouseover]')).toHaveLength(0);
+  });
+
   test('no entries shows the empty state', async () => {
     const page = await loadPage({ rows: [] });
     expect(page.cards()).toHaveLength(0);
@@ -651,6 +631,64 @@ describe('browse knowledge - expanding a card (real DOM)', () => {
   });
 });
 
+describe('browse knowledge - deep linking (real DOM)', () => {
+  const rows = [entry('1', 'tools/docker/networking.md'), entry('2', 'tools/git/rebase.md')];
+
+  async function openFromHash(fixture, hash) {
+    const page = await loadPage(fixture, { hash, signedOut: true });
+    page.win.Element.prototype.scrollIntoView = jest.fn(function () { page.scrolled = this; });
+    const errors = [];
+    page.win.addEventListener('error', (e) => errors.push(e.error));
+    await page.auth({ user: { id: 'u' } });
+    page.errors = errors;
+    return page;
+  }
+
+  test('hash #knowledge=<path> expands the matching card on load, loads its detail and scrolls to it', async () => {
+    const page = await openFromHash({ rows, content: { 2: 'REBASE' } }, '#knowledge=tools/git/rebase.md');
+    const card = page.cardFor('tools/git/rebase.md');
+    expect(card.classList.contains('card-expanded')).toBe(true);
+    expect(page.cardFor('tools/docker/networking.md').classList.contains('card-expanded')).toBe(false);
+    expect(page.queriesOf('detail').map((q) => q.eq)).toEqual([[['id', '2']]]);
+    expect(card.querySelector('.card-content').textContent).toBe('REBASE');
+    expect(page.scrolled).toBe(card);
+  });
+
+  test('URL-encoded path in the hash is decoded before lookup', async () => {
+    const page = await openFromHash({ rows }, '#knowledge=tools%2Fgit%2Frebase.md');
+    expect(page.cardFor('tools/git/rebase.md').classList.contains('card-expanded')).toBe(true);
+  });
+
+  test.each([
+    ['a double quote', 'notes/say "hi".md'],
+    ['an attribute injection attempt', 'notes/x" onmouseover="alert(1).md'],
+    ['a backslash', 'notes/back\\slash.md'],
+    ['a single quote and brackets', "notes/it's [a] (b).md"],
+  ])('a deep link to a path with %s opens that card without throwing', async (_, p) => {
+    const page = await openFromHash(
+      { rows: [entry('1', 'notes/plain.md'), entry('2', p)], content: { 2: 'FOUND' } },
+      '#knowledge=' + encodeURIComponent(p),
+    );
+    expect(page.errors).toEqual([]);
+    const card = page.cardFor(p);
+    expect(card).toBeDefined();
+    expect(card.classList.contains('card-expanded')).toBe(true);
+    expect(card.querySelector('.card-content').textContent).toBe('FOUND');
+    expect(page.scrolled).toBe(card);
+  });
+
+  test('a hash change to a path with a double quote opens that card without throwing', async () => {
+    const p = 'notes/say "hi".md';
+    const page = await openFromHash({ rows: [entry('1', 'notes/plain.md'), entry('2', p)], content: { 2: 'FOUND' } }, '');
+    const changed = new Promise((r) => page.win.addEventListener('hashchange', r, { once: true }));
+    page.win.location.hash = '#knowledge=' + encodeURIComponent(p);
+    await changed;
+    await settle();
+    expect(page.errors).toEqual([]);
+    expect(page.cardFor(p).classList.contains('card-expanded')).toBe(true);
+  });
+});
+
 describe('browse knowledge - attachments (real DOM)', () => {
   test('attachments are queried by the entry\'s knowledge_id', async () => {
     const page = await loadPage({ rows: [entry('k1', 'a/b.md')], content: { k1: 'x' } });
@@ -693,6 +731,20 @@ describe('browse knowledge - attachments (real DOM)', () => {
     const attachments = detail.querySelector('.card-attachments');
     expect(attachments.querySelector('img')).toBeNull();
     expect(attachments.querySelector('[data-storage-path]').textContent).toBe('<img src=x onerror=alert(1)>.txt');
+  });
+
+  test('a storage path with quotes round-trips through data-storage-path and injects no attribute', async () => {
+    const storagePath = 'files/u/x" onmouseover="alert(1).pdf';
+    const page = await loadPage({
+      rows: [entry('k1', 'a/b.md')],
+      content: { k1: 'x' },
+      attachments: { k1: [{ id: 'a1', filename: 'x.pdf', storage_path: storagePath }] },
+    });
+    const detail = await page.expand('a/b.md');
+    const link = detail.querySelector('.card-attachments [data-storage-path]');
+    expect(link.getAttribute('data-storage-path')).toBe(storagePath);
+    expect(detail.querySelectorAll('[onmouseover]')).toHaveLength(0);
+    expect(page.fake.signedUrlRequests).toEqual([storagePath]);
   });
 
   test('an entry without attachments renders no attachments block', async () => {

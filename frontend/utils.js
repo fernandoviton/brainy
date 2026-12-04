@@ -76,12 +76,18 @@ function setDeepLink(key, value) {
   }
 }
 
+// Escape for HTML text AND quoted attribute values (pages use it inside
+// data-*, id, href and class attributes), so both quote characters are
+// escaped. & goes first so the entities added after it aren't re-escaped.
 // eslint-disable-next-line no-unused-vars
 function escapeHtml(str) {
   if (!str) return '';
-  var div = document.createElement('div');
-  div.appendChild(document.createTextNode(str));
-  return div.innerHTML;
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 // ── Attachment links ─────────────────────────────────────────────

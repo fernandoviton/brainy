@@ -95,11 +95,21 @@ function handleDeepLink() {
   _deepLinkPath = null;
   if (!item) return;
 
-  var card = cardsEl.querySelector('[data-knowledge-path="' + item.path + '"]');
+  var card = findCard(item.path);
   if (!card) return;
   card.classList.add('card-expanded');
   ensureDetail(card, item);
   if (card.scrollIntoView) card.scrollIntoView();
+}
+
+// Compare attributes rather than build a [data-knowledge-path="..."] selector:
+// a path containing " or \ would make that selector throw or miss.
+function findCard(path) {
+  var cards = cardsEl.querySelectorAll('[data-knowledge-path]');
+  for (var i = 0; i < cards.length; i++) {
+    if (cards[i].getAttribute('data-knowledge-path') === path) return cards[i];
+  }
+  return null;
 }
 
 // Cross-reference links to another entry only change the hash on this page.

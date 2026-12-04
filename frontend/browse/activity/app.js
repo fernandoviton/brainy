@@ -116,7 +116,7 @@ function costText(r) {
 function targetLink(e) {
   var t = escapeHtml(e.target || '');
   if (e.target_type === 'todo' && e.target) return '<a href="../todos/#todo=' + encodeURIComponent(e.target) + '">' + t + '</a>';
-  if (e.target_type === 'knowledge' && e.target) return '<a href="../knowledge/#knowledge=' + escapeHtml(e.target) + '">' + t + '</a>';
+  if (e.target_type === 'knowledge' && e.target) return '<a href="' + escapeHtml(knowledgeHref(e.target)) + '">' + t + '</a>';
   if (e.target_type === 'capture' && e.target) return '<a href="../captures/#capture=' + encodeURIComponent(e.target) + '">' + t + '</a>';
   return t;
 }

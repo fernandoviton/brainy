@@ -1,8 +1,12 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { JSDOM } = require('jsdom');
 
 const flushPromises = () => new Promise(process.nextTick);
+
+// Parse markup the page built as a string, the way the browser's innerHTML would.
+const parse = (html) => JSDOM.fragment('<div>' + html + '</div>').firstChild;
 
 const utilsCode = fs.readFileSync(path.join(__dirname, '../../../frontend/utils.js'), 'utf8');
 const appCode = fs.readFileSync(path.join(__dirname, '../../../frontend/browse/jobs/app.js'), 'utf8');
@@ -46,8 +50,6 @@ function loadApp({ jobs = [], runs = [], state = [] } = {}) {
   };
   vm.createContext(ctx);
   vm.runInContext(utilsCode, ctx);
-  // The DOM-based escapeHtml needs a real document; use the equivalent string form.
-  vm.runInContext(`escapeHtml = function (s) { return s == null ? '' : String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); };`, ctx);
   vm.runInContext(appCode, ctx);
   return { ctx, elements, listeners, mockFrom, signIn: async () => { authCallback('SIGNED_IN', { user: { id: 'u' } }); await flushPromises(); } };
 }
@@ -112,6 +114,20 @@ describe('browse jobs', () => {
     expect(panel).not.toContain('limit-warning');
   });
 
+  test('tick panel: usage percents are shown as numbers, 0 included, and never as markup', async () => {
+    const env = loadApp({
+      state: [{
+        last_tick_at: iso(5 * 60e3), host: 'vm',
+        usage: { fetched_at: iso(5 * 60e3), session: { percent: 0, resets_at: iso(-HOUR) }, weekly: { percent: '<b>x</b>', resets_at: iso(-40 * HOUR) } },
+      }],
+    });
+    await env.signIn();
+    const panel = env.elements['tick-panel'].innerHTML;
+    expect(panel).toContain('Session 0%');
+    expect(panel).toContain('Weekly NaN%');
+    expect(panel).not.toContain('<b>');
+  });
+
   test('tick panel: a stale tick is an alarm (the scheduler host may be down)', async () => {
     const env = loadApp({ state: [{ last_tick_at: iso(2 * HOUR), host: 'vm' }] });
     await env.signIn();
@@ -150,5 +166,20 @@ describe('browse jobs', () => {
     const env = loadApp({});
     await env.signIn();
     expect(env.elements.cards.innerHTML).toContain('No scheduled jobs');
+  });
+
+  test('a status with quotes stays inside its class attribute', async () => {
+    const INJECT = 'x" onmouseover="alert(1)';
+    const env = loadApp({
+      jobs: [{ ...scheduleJob, last_status: INJECT }],
+      runs: [{ id: 'r1', job_id: 'j1', job_name: 'nightly-backup', reason: 'schedule', status: INJECT,
+        started_at: iso(9 * HOUR), finished_at: iso(9 * HOUR - 42e3), output_tail: 'ok' }],
+    });
+    await env.signIn();
+    const cards = parse(env.elements.cards.innerHTML);
+    expect(cards.querySelectorAll('[onmouseover]')).toHaveLength(0);
+    expect(cards.querySelector('details.run').getAttribute('class')).toBe('run run-' + INJECT);
+    const badges = [...cards.querySelectorAll('.badge')].filter((b) => b.textContent === INJECT);
+    expect(badges.map((b) => b.getAttribute('class'))).toEqual(['badge badge-' + INJECT, 'badge badge-' + INJECT]);
   });
 });

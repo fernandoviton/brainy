@@ -4,6 +4,10 @@ const vm = require('vm');
 
 const flushPromises = () => new Promise(process.nextTick);
 
+const { JSDOM } = require('jsdom');
+
+// capture/index.html loads utils.js (escapeHtml) before app.js.
+const utilsCode = fs.readFileSync(path.join(__dirname, '../../../frontend/utils.js'), 'utf8');
 const appCode = fs.readFileSync(path.join(__dirname, '../../../frontend/capture/app.js'), 'utf8');
 
 function buildMockDOM() {
@@ -86,6 +90,7 @@ function loadApp(overrides) {
     ...overrides,
   };
   vm.createContext(ctx);
+  vm.runInContext(utilsCode, ctx);
   vm.runInContext(appCode, ctx);
 
   return { ctx, dom, mockCreateClient, mockAuth, mockFrom, mockInsert, mockUploadCapture, mockSignIn, mockSignOut, authCallback };
@@ -448,6 +453,18 @@ describe('file attachment UI', () => {
     changeHandler();
 
     expect(dom.elements['file-preview'].innerHTML).toContain('photo.jpg');
+  });
+
+  test('a file name with markup is shown as text, not parsed as HTML', () => {
+    const { dom } = loadApp();
+    const name = '<img src=x onerror=alert(1)> "q".jpg';
+    dom.elements['file-input'].files = [{ name, type: 'image/jpeg', size: 5000 }];
+
+    dom.listeners['file-input:change']();
+
+    const preview = JSDOM.fragment('<div>' + dom.elements['file-preview'].innerHTML + '</div>').firstChild;
+    expect(preview.querySelector('img')).toBeNull();
+    expect(preview.querySelector('.file-preview-item span').textContent).toBe(name);
   });
 
   test('remove button clears file from pending list', () => {
