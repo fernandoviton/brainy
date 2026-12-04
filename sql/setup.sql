@@ -658,24 +658,250 @@ begin
 end;
 $$;
 
+----------------------------------------------------------------------
+-- Events: brainy_event_kinds (the vocabulary) and brainy_events
+--
+-- An event is a completed thing worth looking up later (a contractor job, a
+-- purchase, an account change, ...). Only things that happened: anything still
+-- pending is a TODO. Vendor and asset are plain names (the ones their
+-- knowledge entries use), not links. Rules, enforced here:
+--   * the kind is one of brainy_event_kinds (BRE01);
+--   * a job names its vendor, a purchase its vendor and amount (BRE02/03);
+--   * nothing is dated in the future (BRE04);
+--   * once recorded, only the payment fields and storage_path change (BRE05):
+--     a wrong event is deleted and recorded again;
+--   * an event's source + source_ref + kind is recorded once per user;
+--   * TODOs and archive rows link only to their user's own events (BRE07).
+-- See sql/SCHEMA.md (Events) and docs/structured-storage-design.md.
+----------------------------------------------------------------------
+
+-- Global, not per user: adding a kind is a row here (signed-in users only
+-- read it). on conflict updates descriptions and never deletes a kind.
+create table if not exists brainy_event_kinds (
+  kind text primary key check (kind ~ '^[a-z][a-z_]*$'),
+  description text not null
+);
+
+insert into brainy_event_kinds (kind, description) values
+  ('job', 'A vendor or contractor did work'),
+  ('purchase', 'Bought something notable'),
+  ('maintenance', 'Upkeep done yourself'),
+  ('appointment', 'Attended something scheduled'),
+  ('account_change', 'Changed a service, account or plan'),
+  ('booking', 'Reserved travel or lodging'),
+  ('research', 'Figured something out (findings live in knowledge)'),
+  ('communication', 'A contact worth remembering')
+on conflict (kind) do update set description = excluded.description;
+
+alter table brainy_event_kinds enable row level security;
+
+drop policy if exists "Signed-in users read brainy_event_kinds" on brainy_event_kinds;
+create policy "Signed-in users read brainy_event_kinds" on brainy_event_kinds
+  for select to authenticated using (true);
+
+revoke insert, update, delete, truncate, references, trigger on table brainy_event_kinds from authenticated;
+
+create table if not exists brainy_events (
+  id uuid default gen_random_uuid() primary key,
+  user_id uuid references auth.users(id) not null,
+  kind text not null references brainy_event_kinds(kind),
+  occurred_on date not null,
+  title text not null check (btrim(title) <> ''),
+  notes text,
+  vendor text,
+  asset text,
+  knowledge_path text,
+  recurrence_id uuid references brainy_recurrences(id),
+  amount numeric(12, 2),
+  reference text,
+  paid_on date,
+  paid_amount numeric(12, 2),
+  payment_ref text,
+  details jsonb check (details is null or jsonb_typeof(details) = 'object'),
+  source text not null default 'manual' check (source in ('todo', 'email', 'manual', 'import')),
+  source_ref text,
+  storage_path text,
+  created_at timestamptz default now(),
+  updated_at timestamptz default now(),
+
+  constraint brainy_event_paid_needs_paid_on
+    check (paid_on is not null or (paid_amount is null and payment_ref is null))
+);
+
+-- Nothing is recorded twice from the same source (an email, an archive row).
+-- Per kind, so one invoice email can carry a job and a purchase.
+create unique index if not exists idx_brainy_events_source
+  on brainy_events (user_id, source, source_ref, kind) where source_ref is not null;
+create index if not exists idx_brainy_events_user_occurred
+  on brainy_events (user_id, occurred_on desc);
+create index if not exists idx_brainy_events_user_kind
+  on brainy_events (user_id, kind, occurred_on desc);
+-- No index on vendor/asset: lookups are substring ilike over a few hundred
+-- rows, which a btree can't serve (pg_trgm if it's ever needed).
+
+drop trigger if exists brainy_events_updated_at on brainy_events;
+create trigger brainy_events_updated_at
+  before update on brainy_events
+  for each row execute function brainy_update_updated_at();
+
+alter table brainy_events enable row level security;
+
+drop policy if exists "Users manage own brainy_events" on brainy_events;
+create policy "Users manage own brainy_events" on brainy_events
+  for all using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);
+
+-- The completion an event came from, and the event a TODO follows up on (the
+-- pay-the-invoice TODO -> the job). Deleting the event only unlinks them.
+alter table brainy_archive_entries add column if not exists event_id uuid references brainy_events(id) on delete set null;
+alter table brainy_todos add column if not exists event_id uuid references brainy_events(id) on delete set null;
+create index if not exists idx_brainy_archive_entries_event
+  on brainy_archive_entries (event_id) where event_id is not null;
+create index if not exists idx_brainy_todos_event
+  on brainy_todos (event_id) where event_id is not null;
+
+-- The latest calendar date anywhere on Earth (UTC+14), so a real "today" is
+-- never refused whatever the server's or the client's timezone. The CLI checks
+-- the exact local date itself.
+create or replace function brainy_latest_today()
+returns date
+language sql stable security invoker set search_path = public
+as $$
+  select ((now() at time zone 'UTC') + interval '14 hours')::date
+$$;
+
+-- Normalise names, then check every event rule (named triggers fire in
+-- alphabetical order, so this runs before brainy_events_updated_at).
+create or replace function brainy_events_before_write()
+returns trigger
+language plpgsql security invoker set search_path = public
+as $$
+declare
+  latest date := brainy_latest_today();
+  editable text[] := array['paid_on', 'paid_amount', 'payment_ref', 'storage_path', 'updated_at'];
+begin
+  new.vendor := nullif(btrim(new.vendor), '');
+  new.asset := nullif(btrim(new.asset), '');
+  new.reference := nullif(btrim(new.reference), '');
+  new.knowledge_path := nullif(btrim(new.knowledge_path), '');
+
+  if tg_op = 'UPDATE' and (to_jsonb(new) - editable) is distinct from (to_jsonb(old) - editable) then
+    raise exception 'Event "%" can''t be changed once recorded (only paid_on, paid_amount, payment_ref and storage_path can)', old.title
+      using errcode = 'BRE05',
+            hint = 'Only payment fields and the attached file change after recording; delete the event and record it again: event delete ' ||
+                   left(old.id::text, 8) || ', then event record.';
+  end if;
+
+  if not exists (select 1 from brainy_event_kinds where kind = new.kind) then
+    raise exception 'Unknown event kind "%"', coalesce(new.kind, 'null')
+      using errcode = 'BRE01',
+            hint = 'Kinds: ' || (select string_agg(kind, ', ' order by kind) from brainy_event_kinds) ||
+                   '. If none fits, the thing is probably not worth recording as an event.';
+  end if;
+  if new.kind in ('job', 'purchase') and new.vendor is null then
+    raise exception 'A % event needs a vendor', new.kind
+      using errcode = 'BRE02',
+            hint = 'Use the vendor''s name as its knowledge entry spells it (knowledge search "<name>").';
+  end if;
+  if new.kind = 'purchase' and new.amount is null then
+    raise exception 'A purchase event needs an amount'
+      using errcode = 'BRE03', hint = 'Pass the amount paid (negative for a refund or credit).';
+  end if;
+  if tg_op = 'INSERT' and new.occurred_on > latest then
+    raise exception 'Event date % is in the future', new.occurred_on
+      using errcode = 'BRE04',
+            hint = 'Events record things that already happened; something still to do is a TODO.';
+  end if;
+  if new.paid_on > latest and (tg_op = 'INSERT' or new.paid_on is distinct from old.paid_on) then
+    raise exception 'Payment date % is in the future', new.paid_on
+      using errcode = 'BRE04',
+            hint = 'Record the payment once it is made; until then, paying it is a TODO.';
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists brainy_events_before_write on brainy_events;
+create trigger brainy_events_before_write
+  before insert or update on brainy_events
+  for each row execute function brainy_events_before_write();
+
+-- A TODO or archive row links only to an event of its own user.
+create or replace function brainy_guard_event_link()
+returns trigger
+language plpgsql security invoker set search_path = public
+as $$
+begin
+  if new.event_id is not null
+     and (tg_op = 'INSERT' or new.event_id is distinct from old.event_id)
+     and not exists (select 1 from brainy_events where id = new.event_id and user_id = new.user_id) then
+    raise exception 'Event % not found', new.event_id
+      using errcode = 'BRE07', hint = 'Link to one of your own events (event list).';
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists brainy_todos_guard_event_link on brainy_todos;
+create trigger brainy_todos_guard_event_link
+  before insert or update of event_id on brainy_todos
+  for each row execute function brainy_guard_event_link();
+
+drop trigger if exists brainy_archive_entries_guard_event_link on brainy_archive_entries;
+create trigger brainy_archive_entries_guard_event_link
+  before insert or update of event_id on brainy_archive_entries
+  for each row execute function brainy_guard_event_link();
+
+revoke all on function brainy_latest_today() from public, anon;
+revoke all on function brainy_events_before_write() from public, anon;
+revoke all on function brainy_guard_event_link() from public, anon;
+
+grant execute on function brainy_latest_today() to authenticated;
+grant execute on function brainy_events_before_write() to authenticated;
+grant execute on function brainy_guard_event_link() to authenticated;
+
+----------------------------------------------------------------------
+-- Recurring TODOs (continued): completing a TODO (which can record an
+-- event, so it comes after brainy_events) and projecting due dates.
+----------------------------------------------------------------------
 -- Finish a TODO: the single archive path, one-off or recurring. In one
--- transaction: snapshot the TODO and its collateral into the archive, append
--- the month's summary, delete the TODO, and, if it has an active rule, create
--- the next occurrence (or stop the rule once the next due date passes until).
+-- transaction: optionally record an event (p_event, see below), snapshot the
+-- TODO and its collateral into the archive, append the month's summary, delete
+-- the TODO, and, if it has an active rule, create the next occurrence (or stop
+-- the rule once the next due date passes until).
+--
+-- p_event: a JSON object of event fields (kind, title, occurred_on, notes,
+-- vendor, asset, knowledge_path, amount, reference, paid_on, paid_amount,
+-- payment_ref, details, storage_path). occurred_on defaults to p_completed_on;
+-- source is 'todo', source_ref the archive row's id, and recurrence_id the
+-- TODO's rule. The archive row links to it. Null (the default) records none.
+--
+-- The 4-argument version came before events. create or replace with a new
+-- argument list would add an overload (and make named calls ambiguous), so
+-- drop it by its exact signature: a no-op once it's gone.
+drop function if exists brainy_complete_todo(text, date, text, text);
 create or replace function brainy_complete_todo(
   p_name text,
   p_completed_on date default current_date,
   p_summary text default null,
-  p_outcome text default 'done'
+  p_outcome text default 'done',
+  p_event jsonb default null
 )
 returns jsonb
 language plpgsql security invoker set search_path = public
 as $$
 declare
   uid uuid := brainy_require_user();
+  event_keys text[] := array['kind', 'title', 'occurred_on', 'notes', 'vendor', 'asset', 'knowledge_path',
+                             'amount', 'reference', 'paid_on', 'paid_amount', 'payment_ref', 'details',
+                             'storage_path'];
   t brainy_todos;
   r brainy_recurrences;
   nxt brainy_todos;
+  e brainy_events;
+  k text;
+  arch_id uuid := gen_random_uuid();
+  ev_id uuid;
   ym text;
   summary_text text;
   section text;
@@ -686,10 +912,41 @@ begin
   if p_outcome is null or p_outcome not in ('done', 'skipped') then
     raise exception 'outcome must be done or skipped (got %)', coalesce(p_outcome, 'null');
   end if;
+  if p_event is not null then
+    if jsonb_typeof(p_event) <> 'object' then
+      raise exception 'p_event must be a JSON object';
+    end if;
+    if p_outcome <> 'done' then
+      raise exception 'A skipped occurrence didn''t happen, so it records no event'
+        using errcode = 'BRE06', hint = 'Complete it instead of skipping it, or skip it without an event.';
+    end if;
+    for k in select jsonb_object_keys(p_event) loop
+      if not (k = any(event_keys)) then
+        raise exception 'Cannot set "%" on an event recorded by a completion (allowed: %)', k, array_to_string(event_keys, ', ')
+          using hint = case when k in ('source', 'source_ref', 'recurrence_id', 'user_id', 'id')
+            then 'It is set from the TODO and its archive row.' else 'Check the field name.' end;
+      end if;
+    end loop;
+  end if;
   p_completed_on := coalesce(p_completed_on, current_date);
   select * into t from brainy_todos where user_id = uid and name = p_name for update;
   if not found then
     raise exception 'TODO "%" not found', p_name using errcode = 'P0002';
+  end if;
+
+  -- 0. The event, first, so the archive row can link to it. Its rules (the
+  -- trigger) roll the whole completion back.
+  if p_event is not null then
+    e := jsonb_populate_record(null::brainy_events, p_event);
+    insert into brainy_events (
+      user_id, kind, occurred_on, title, notes, vendor, asset, knowledge_path, recurrence_id,
+      amount, reference, paid_on, paid_amount, payment_ref, details, source, source_ref, storage_path
+    ) values (
+      uid, e.kind, coalesce(e.occurred_on, p_completed_on), e.title, e.notes, e.vendor, e.asset, e.knowledge_path,
+      t.recurrence_id, e.amount, e.reference, e.paid_on, e.paid_amount, e.payment_ref, e.details,
+      'todo', arch_id::text, e.storage_path
+    )
+    returning id into ev_id;
   end if;
 
   summary_text := coalesce(nullif(btrim(p_summary), ''),
@@ -704,11 +961,11 @@ begin
     into collateral
     from brainy_todo_collateral where todo_id = t.id;
   insert into brainy_archive_entries (
-    user_id, todo_name, completion_date, year_month, summary_text,
-    todo_snapshot, collateral_snapshot, recurrence_id, outcome
+    id, user_id, todo_name, completion_date, year_month, summary_text,
+    todo_snapshot, collateral_snapshot, recurrence_id, outcome, event_id
   ) values (
-    uid, t.name, p_completed_on, ym, summary_text,
-    to_jsonb(t) - 'id' - 'user_id', collateral, t.recurrence_id, p_outcome
+    arch_id, uid, t.name, p_completed_on, ym, summary_text,
+    to_jsonb(t) - 'id' - 'user_id', collateral, t.recurrence_id, p_outcome, ev_id
   );
 
   -- 2. The month's summary.
@@ -746,6 +1003,7 @@ begin
     'outcome', p_outcome,
     'recurrence_id', t.recurrence_id,
     'rule_stopped', stopped,
+    'event_id', ev_id,
     'next', case when nxt.id is null then null else jsonb_build_object(
       'name', nxt.name, 'due', nxt.due, 'status', nxt.status, 'scheduled_date', nxt.scheduled_date) end
   );
@@ -841,7 +1099,7 @@ revoke all on function brainy_todos_guard_recurrence() from public, anon;
 revoke all on function brainy_create_recurrence(text, text, integer, text, text, date, integer, date, text, text, text, text, text, boolean) from public, anon;
 revoke all on function brainy_recompute_open(brainy_recurrences) from public, anon;
 revoke all on function brainy_update_recurrence(text, jsonb, boolean) from public, anon;
-revoke all on function brainy_complete_todo(text, date, text, text) from public, anon;
+revoke all on function brainy_complete_todo(text, date, text, text, jsonb) from public, anon;
 revoke all on function brainy_project_dues(brainy_recurrences, date, date, integer) from public, anon;
 revoke all on function brainy_upcoming(date, date, uuid, text) from public, anon;
 
@@ -859,7 +1117,7 @@ grant execute on function brainy_todos_guard_recurrence() to authenticated;
 grant execute on function brainy_create_recurrence(text, text, integer, text, text, date, integer, date, text, text, text, text, text, boolean) to authenticated;
 grant execute on function brainy_recompute_open(brainy_recurrences) to authenticated;
 grant execute on function brainy_update_recurrence(text, jsonb, boolean) to authenticated;
-grant execute on function brainy_complete_todo(text, date, text, text) to authenticated;
+grant execute on function brainy_complete_todo(text, date, text, text, jsonb) to authenticated;
 grant execute on function brainy_project_dues(brainy_recurrences, date, date, integer) to authenticated;
 grant execute on function brainy_upcoming(date, date, uuid, text) to authenticated;
 
@@ -1072,6 +1330,8 @@ revoke all on table brainy_knowledge_attachments from anon;
 revoke all on table brainy_archive_entries from anon;
 revoke all on table brainy_archive_summaries from anon;
 revoke all on table brainy_recurrences from anon;
+revoke all on table brainy_event_kinds from anon;
+revoke all on table brainy_events from anon;
 revoke all on table brainy_captures from anon;
 revoke all on table brainy_capture_media from anon;
 revoke all on table brainy_scheduled_jobs from anon;

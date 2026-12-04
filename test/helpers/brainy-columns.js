@@ -6,7 +6,7 @@ module.exports = {
   brainy_todos: [
     'id', 'user_id', 'name', 'summary', 'status', 'priority', 'category', 'created_date', 'due',
     'scheduled_date', 'blocked_by', 'notes', 'created_at', 'updated_at', 'area', 'knowledge_path',
-    'recurrence_id',
+    'recurrence_id', 'event_id',
   ],
   brainy_todo_collateral: [
     'id', 'user_id', 'todo_id', 'filename', 'content_type', 'text_content', 'storage_path', 'created_at',
@@ -16,13 +16,19 @@ module.exports = {
   brainy_knowledge_attachments: ['id', 'user_id', 'knowledge_id', 'path', 'filename', 'storage_path', 'created_at'],
   brainy_archive_entries: [
     'id', 'user_id', 'todo_name', 'completion_date', 'year_month', 'summary_text', 'todo_snapshot',
-    'collateral_snapshot', 'created_at', 'recurrence_id', 'outcome',
+    'collateral_snapshot', 'created_at', 'recurrence_id', 'outcome', 'event_id',
   ],
   brainy_archive_summaries: ['id', 'user_id', 'year_month', 'content', 'created_at', 'updated_at'],
   brainy_recurrences: [
     'id', 'user_id', 'name', 'summary', 'priority', 'category', 'area', 'knowledge_path', 'notes_template',
     'every_n', 'unit', 'anchor', 'lead_days', 'first_due', 'until', 'status', 'stopped_at', 'created_at',
     'updated_at',
+  ],
+  brainy_event_kinds: ['kind', 'description'],
+  brainy_events: [
+    'id', 'user_id', 'kind', 'occurred_on', 'title', 'notes', 'vendor', 'asset', 'knowledge_path',
+    'recurrence_id', 'amount', 'reference', 'paid_on', 'paid_amount', 'payment_ref', 'details', 'source',
+    'source_ref', 'storage_path', 'created_at', 'updated_at',
   ],
   brainy_captures: ['id', 'user_id', 'text', 'processed_at', 'created_at'],
   brainy_capture_media: ['id', 'user_id', 'capture_id', 'filename', 'content_type', 'storage_path', 'created_at'],

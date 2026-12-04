@@ -18,6 +18,10 @@ const views = names(/create\s+(?:or\s+replace\s+)?(?:materialized\s+)?view\s+(?:
 const sequences = names(/create\s+sequence\s+(?:if\s+not\s+exists\s+)?(?:public\.)?(\w+)/gi);
 const functions = names(/create\s+(?:or\s+replace\s+)?(?:function|procedure)\s+(?:public\.)?(\w+)/gi);
 
+// Tables shared by every user (no user_id): a vocabulary seeded by setup.sql
+// that signed-in users read. Keep this list exact: anything else is per-user.
+const GLOBAL_TABLES = ['brainy_event_kinds'];
+
 const TABLE_PRIVS = ['select', 'insert', 'update', 'delete', 'truncate', 'references', 'trigger'];
 // Column-level grants (`grant select (id) on t to anon`) don't show in
 // has_table_privilege, so check them separately.
@@ -93,8 +97,11 @@ describe('sql/setup.sql: no anonymous access', () => {
   test.each(tables)('anon cannot select, insert, update, delete or truncate %s', async (table) => {
     const col = catalog.firstColumn[table];
     const denied = new RegExp(`permission denied for table ${table}\\b`);
-    // A signed-in user reaches it, so the denial below is anon's alone.
-    await expect(alice.query(`select * from ${table}`)).resolves.toEqual([]);
+    // A signed-in user reaches it, so the denial below is anon's alone. A
+    // per-user table shows a new user nothing; a global, seeded one shows rows.
+    const rows = await alice.query(`select * from ${table}`);
+    if (GLOBAL_TABLES.includes(table)) expect(rows.length).toBeGreaterThan(0);
+    else expect(rows).toEqual([]);
 
     for (const sql of [
       `select * from ${table}`,
@@ -107,6 +114,15 @@ describe('sql/setup.sql: no anonymous access', () => {
       await expect(anon.query(sql)).rejects.toThrow(denied);
     }
     expect(await anonRelationPrivileges(table)).toEqual([]);
+  });
+
+  test('the global tables exist and are the only tables without a user_id column', async () => {
+    const rows = await db.query(`
+      select c.table_name from information_schema.tables c
+       where c.table_schema = 'public' and c.table_type = 'BASE TABLE'
+         and not exists (select 1 from information_schema.columns k
+                          where k.table_schema = 'public' and k.table_name = c.table_name and k.column_name = 'user_id')`);
+    expect(rows.map((r) => r.table_name).sort()).toEqual([...GLOBAL_TABLES].sort());
   });
 
   test('anon holds no privilege on any view', async () => {
