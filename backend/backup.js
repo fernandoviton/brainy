@@ -55,7 +55,7 @@ function todoToMarkdown(todo) {
   const fields = [
     'name', 'status', 'priority', 'category',
     'created_date', 'due', 'scheduled_date', 'blocked_by',
-    'area', 'knowledge_path', 'recurrence_id',
+    'area', 'knowledge_path', 'recurrence_id', 'event_id',
   ];
   const lines = ['---'];
   for (const f of fields) {
@@ -177,11 +177,17 @@ async function exportBackup({
     writeFile(targetPath, ['recurrences', `${r.name}.json`], JSON.stringify(r, null, 2));
   }
 
+  // --- Events (dated, so the folder reads as a history) ---
+  for (const ev of data.events || []) {
+    writeFile(targetPath, ['events', `${ev.occurred_on}-${ev.id}.json`], JSON.stringify(ev, null, 2));
+  }
+
   // --- Binary files: download only what's missing (immutable by storage_path) ---
   const binaryRows = [
     ...(data.collateral || []).filter((c) => c.storage_path),
     ...(data.captureMedia || []),
     ...(data.knowledgeAttachments || []),
+    ...(data.events || []).filter((ev) => ev.storage_path),
   ];
   const seen = new Set();
   let filesDownloaded = 0;
@@ -205,6 +211,7 @@ async function exportBackup({
     knowledgeAttachments: (data.knowledgeAttachments || []).length,
     archiveEntries: (data.archiveEntries || []).length,
     recurrences: (data.recurrences || []).length,
+    events: (data.events || []).length,
     files: seen.size,
     filesDownloaded,
   };

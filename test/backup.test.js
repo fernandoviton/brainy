@@ -251,6 +251,26 @@ describe('exportBackup — file tree', () => {
     expect(result.counts.recurrences).toBe(1);
   });
 
+  test('writes events to events/<occurred_on>-<id>.json, counts them, and downloads their files', async () => {
+    const targetPath = tmpTarget();
+    const ev = {
+      id: 'ev1', kind: 'job', title: 'Replaced pump', occurred_on: '2026-11-20', vendor: 'Bright Plumbing',
+      storage_path: 'user123/events/ev1/invoice.pdf',
+    };
+    const storage = fakeStore({ events: [ev] });
+    const result = await callExport({ storage, targetPath, force: true });
+    expect(readJSON(path.join(targetPath, 'events', '2026-11-20-ev1.json'))).toEqual(ev);
+    expect(result.counts.events).toBe(1);
+    expect(storage.downloadMedia).toHaveBeenCalledWith('user123/events/ev1/invoice.pdf');
+  });
+
+  test("a TODO's event link is in its frontmatter", async () => {
+    const targetPath = tmpTarget();
+    const storage = fakeStore({ todos: [{ name: 'pay-invoice', status: 'active', event_id: 'ev1' }] });
+    await callExport({ storage, targetPath, force: true });
+    expect(fs.readFileSync(path.join(targetPath, 'todos', 'pay-invoice.md'), 'utf8')).toContain('event_id: ev1');
+  });
+
   test('downloads binary files to files/<storage_path>', async () => {
     const targetPath = tmpTarget();
     const storage = fakeStore({

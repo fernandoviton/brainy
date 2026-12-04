@@ -33,6 +33,7 @@ describe('exportAll', () => {
       brainy_captures: [{ id: 'c1', text: 'note' }],
       brainy_capture_media: [{ capture_id: 'c1', filename: 'p.png', storage_path: 'u/c/p.png' }],
       brainy_scheduled_jobs: [{ id: 'j1', name: 'nightly-backup', trigger: 'schedule' }],
+      brainy_events: [{ id: 'ev1', kind: 'job', title: 'Replaced pump', occurred_on: '2026-11-20' }],
     };
 
     mockSupabase.supabase.from.mockImplementation((table) =>
@@ -50,6 +51,7 @@ describe('exportAll', () => {
     expect(result.captures).toEqual(byTable.brainy_captures);
     expect(result.captureMedia).toEqual(byTable.brainy_capture_media);
     expect(result.scheduledJobs).toEqual(byTable.brainy_scheduled_jobs);
+    expect(result.events).toEqual(byTable.brainy_events);
   });
 
   test('scopes every query to the authenticated user', async () => {

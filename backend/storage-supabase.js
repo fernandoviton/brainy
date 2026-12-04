@@ -89,6 +89,7 @@ async function getTodo(name) {
     knowledge_path: data.knowledge_path || null,
     recurrence_id: data.recurrence_id || null,
     recurrence,
+    event_id: data.event_id || null,
     collateral: (collateral || []).map((c) => ({
       filename: c.filename,
       content_type: c.content_type,
@@ -138,7 +139,7 @@ function assertScheduleInvariant(status, scheduled_date) {
   }
 }
 
-async function createTodo({ name, summary, status, priority, category, due, scheduled_date, blocked_by, notes }) {
+async function createTodo({ name, summary, status, priority, category, due, scheduled_date, blocked_by, notes, event_id }) {
   const userId = await getUserId();
   status = status || 'inbox';
   assertScheduleInvariant(status, scheduled_date || null);
@@ -156,6 +157,8 @@ async function createTodo({ name, summary, status, priority, category, due, sche
     scheduled_date: scheduled_date || null,
     blocked_by: blocked_by ? [].concat(blocked_by) : [],
   };
+  // The completed event this TODO follows up on (e.g. paying a job's invoice).
+  if (event_id) row.event_id = event_id;
 
   const { error } = await supabase.from('brainy_todos').insert(row);
   if (error) throw error;
@@ -175,6 +178,7 @@ async function updateTodo(name, changes) {
   if (changes.scheduled_date !== undefined) updates.scheduled_date = changes.scheduled_date;
   if (changes.blocked_by !== undefined) updates.blocked_by = changes.blocked_by ? [].concat(changes.blocked_by) : [];
   if (changes.notes !== undefined) updates.notes = changes.notes;
+  if (changes.event_id !== undefined) updates.event_id = changes.event_id;
 
   // Enforce the scheduled_date invariant against the resulting state. Only read
   // the existing row when status or scheduled_date is actually changing.
@@ -224,13 +228,16 @@ async function deleteTodo(name) {
 // Finish a TODO, one-off or recurring: the single archive path. One database
 // transaction (brainy_complete_todo) snapshots it and its collateral into the
 // archive, appends the month's summary, deletes it and, if it repeats,
-// creates the next occurrence. outcome: 'done' or 'skipped'.
-async function completeTodo(name, { summaryText, completionDate, outcome = 'done' } = {}) {
+// creates the next occurrence. outcome: 'done' or 'skipped'. `event` (event
+// columns, see recordEvent) also records an event in the same transaction,
+// linked from the archive row; the result's event_id names it.
+async function completeTodo(name, { summaryText, completionDate, outcome = 'done', event } = {}) {
   await getUserId();
   const params = { p_name: name };
   if (completionDate) params.p_completed_on = completionDate;
   if (summaryText) params.p_summary = summaryText;
   params.p_outcome = outcome;
+  if (event) params.p_event = event;
   const { data, error } = await supabase.rpc('brainy_complete_todo', params);
   if (error) throw error;
   return data;
@@ -417,6 +424,7 @@ async function exportAll() {
     captureMedia,
     scheduledJobs,
     recurrences,
+    events,
   ] = await Promise.all([
     all('brainy_todos', '*'),
     all('brainy_todo_collateral', 'todo_id, filename, content_type, text_content, storage_path'),
@@ -428,6 +436,8 @@ async function exportAll() {
     all('brainy_capture_media', 'capture_id, filename, content_type, storage_path'),
     all('brainy_scheduled_jobs', '*'),
     all('brainy_recurrences', '*'),
+    // brainy_event_kinds is left out: it's shared (no user_id) and seeded by setup.sql.
+    all('brainy_events', '*'),
   ]);
 
   return {
@@ -441,6 +451,7 @@ async function exportAll() {
     captureMedia,
     scheduledJobs,
     recurrences,
+    events,
   };
 }
 
@@ -681,6 +692,110 @@ async function upcoming({ from = null, to, category = null, recurrence = null } 
     p_category: category,
     p_recurrence_id: recurrenceId,
   });
+  if (error) throw error;
+  return data || [];
+}
+
+// ---------------------------------------------------------------------------
+// Events: completed things worth looking up later (see sql/SCHEMA.md). The
+// database enforces their rules; these are thin queries.
+// ---------------------------------------------------------------------------
+
+const EVENTS = 'brainy_events';
+const EVENT_PAYMENT_FIELDS = ['paid_on', 'paid_amount', 'payment_ref'];
+
+// `fields` are event columns (kind, title, occurred_on, vendor, ...). source
+// defaults to 'manual'. A source + source_ref (+ kind) already recorded is a
+// friendly error rather than a raw unique violation.
+async function recordEvent(fields) {
+  const userId = await getUserId();
+  const { id: _id, user_id: _uid, ...rest } = fields;
+  const row = { ...rest, user_id: userId, source: rest.source || 'manual' };
+  const { data, error } = await supabase.from(EVENTS).insert(row).select('*').single();
+  if (error) {
+    if (error.code === '23505') {
+      throw new Error(`Already recorded: a ${row.kind} event from ${row.source} ${row.source_ref}`);
+    }
+    throw error;
+  }
+  return data;
+}
+
+// Newest first. vendor / asset match a case-insensitive substring of the name.
+async function listEvents({ kind, since, until, vendor, asset, limit = 50 } = {}) {
+  const userId = await getUserId();
+  let q = supabase.from(EVENTS).select('*').eq('user_id', userId);
+  if (kind) q = q.eq('kind', kind);
+  if (since) q = q.gte('occurred_on', since);
+  if (until) q = q.lte('occurred_on', until);
+  if (vendor) q = q.ilike('vendor', `%${likeLiteral(vendor)}%`);
+  if (asset) q = q.ilike('asset', `%${likeLiteral(asset)}%`);
+  q = q.order('occurred_on', { ascending: false }).order('created_at', { ascending: false }).limit(limit);
+  const { data, error } = await q;
+  if (error) throw error;
+  return data || [];
+}
+
+// A full id, or the unique event whose id starts with `id` (the 8-character
+// short form the CLI prints). null when nothing matches.
+async function resolveEventId(id) {
+  if (id.length === 36) return id;
+  const userId = await getUserId();
+  const { data, error } = await supabase.from(EVENTS).select('id').eq('user_id', userId);
+  if (error) throw error;
+  const matches = data.filter((row) => row.id.startsWith(id));
+  if (matches.length === 0) return null;
+  if (matches.length > 1) throw new Error(`Ambiguous event ID prefix '${id}' — matches ${matches.length} events`);
+  return matches[0].id;
+}
+
+// The event, the archive rows it was recorded from, and the TODOs that
+// follow up on it. null when there is no such event.
+async function getEvent(id) {
+  const userId = await getUserId();
+  const { data, error } = await supabase.from(EVENTS).select('*').eq('user_id', userId).eq('id', id).maybeSingle();
+  if (error) throw error;
+  if (!data) return null;
+  const [archive, followUps] = await Promise.all([
+    supabase.from('brainy_archive_entries').select('todo_name, completion_date')
+      .eq('user_id', userId).eq('event_id', id),
+    supabase.from('brainy_todos').select('name, status, due')
+      .eq('user_id', userId).eq('event_id', id),
+  ]);
+  if (archive.error) throw archive.error;
+  if (followUps.error) throw followUps.error;
+  return { ...data, archive: archive.data || [], follow_ups: followUps.data || [] };
+}
+
+// Set (or, with nulls, clear) the payment fields: the only fields that change
+// once an event is recorded. Other keys are ignored.
+async function payEvent(id, changes) {
+  const userId = await getUserId();
+  const updates = {};
+  for (const key of EVENT_PAYMENT_FIELDS) if (changes[key] !== undefined) updates[key] = changes[key];
+  const { data, error } = await supabase.from(EVENTS).update(updates)
+    .eq('user_id', userId).eq('id', id).select('*').single();
+  if (error) {
+    if (error.code === 'PGRST116') throw new Error(`Event '${id}' not found`);
+    throw error;
+  }
+  return data;
+}
+
+// Archive rows and TODOs linked to it lose the link (on delete set null).
+async function deleteEvent(id) {
+  const userId = await getUserId();
+  const { data, error } = await supabase.from(EVENTS).delete()
+    .eq('user_id', userId).eq('id', id).select('id, title');
+  if (error) throw error;
+  if (!data || !data.length) throw new Error(`Event '${id}' not found`);
+  return { id: data[0].id, title: data[0].title, deleted: true };
+}
+
+// The shared vocabulary of kinds (seeded by setup.sql; no user_id).
+async function listEventKinds() {
+  await getUserId();
+  const { data, error } = await supabase.from('brainy_event_kinds').select('kind, description').order('kind');
   if (error) throw error;
   return data || [];
 }
@@ -1468,6 +1583,13 @@ module.exports = {
   getRecurrence,
   recurrenceHistory,
   upcoming,
+  recordEvent,
+  listEvents,
+  resolveEventId,
+  getEvent,
+  payEvent,
+  deleteEvent,
+  listEventKinds,
   listCaptures,
   listCaptureMedia,
   createSignedMediaUrls,

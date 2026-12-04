@@ -169,7 +169,7 @@ describe('getTodo / listTodos return only the known fields', () => {
     expect(todo).toEqual({
       name: 'fix-bug', summary: 'Fix the bug', status: 'active', priority: 'P1', category: 'dev',
       created_date: '2026-01-01', due: null, scheduled_date: null, blocked_by: [], notes: 'some notes',
-      area: null, knowledge_path: null, recurrence_id: null, recurrence: null, collateral: [],
+      area: null, knowledge_path: null, recurrence_id: null, recurrence: null, event_id: null, collateral: [],
     });
   });
 
