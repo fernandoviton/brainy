@@ -122,7 +122,11 @@ Actions:
   search <text> [--prefix <path>] [--limit <n>]
                                Entries whose path, summary or content contain every word
                                of <text> (case-insensitive, any order, each word in any
-                               field). Several words, quoted or not, are one query.
+                               field). Several words, quoted or not, are one query
+                               (at most 20 words, 500 characters).
+                               A word starting with - is read as a flag (-h prints
+                               help), so quote it inside a longer string ("x -y").
+                               --prefix is a case-sensitive path prefix, matched literally.
   upsert <path> --file <path>  Create or update knowledge from a file (UTF-8; UTF-16 with a BOM is decoded)
   upsert <path> --stdin        Create or update knowledge via stdin (guarded against '?' corruption)
            [--topic <t>] [--summary <s>] [--if-version <v>]
@@ -242,6 +246,10 @@ function parseArgs(argv) {
   }
   return { args, positional, rawFlags };
 }
+
+// `knowledge search` query caps (see the search action).
+const KNOWLEDGE_SEARCH_MAX_WORDS = 20;
+const KNOWLEDGE_SEARCH_MAX_CHARS = 500;
 
 const KNOWN_RESOURCES = ['todo', 'capture', 'knowledge', 'recurrence', 'job', 'scheduler'];
 
@@ -1741,9 +1749,20 @@ async function main() {
           );
           process.exit(1);
         }
+        // Every word becomes three ilike conditions in the request URL, so an
+        // oversized query fails at the proxy with an unreadable HTML error.
+        const wordCount = text.split(/\s+/).length;
+        if (wordCount > KNOWLEDGE_SEARCH_MAX_WORDS) {
+          console.error(`knowledge search: too many words (${wordCount}; at most ${KNOWLEDGE_SEARCH_MAX_WORDS}). Search for the few most distinctive words.`);
+          process.exit(1);
+        }
+        if (text.length > KNOWLEDGE_SEARCH_MAX_CHARS) {
+          console.error(`knowledge search: query too long (${text.length} characters; at most ${KNOWLEDGE_SEARCH_MAX_CHARS}). Search for the few most distinctive words.`);
+          process.exit(1);
+        }
         let limit;
         if (args.limit !== undefined) {
-          if (!/^\d+$/.test(args.limit) || Number(args.limit) < 1) {
+          if (!/^\d+$/.test(args.limit) || !Number.isSafeInteger(Number(args.limit)) || Number(args.limit) < 1) {
             console.error(`knowledge search: --limit must be a positive whole number (got "${args.limit}")`);
             process.exit(1);
           }

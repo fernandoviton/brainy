@@ -32,7 +32,8 @@
  * - Inserted rows get no database defaults (created_at, status, ...): unset = null.
  * - upsert accepts any column as onConflict, not just a unique one.
  * - like/ilike follow PostgREST + Postgres LIKE: `*` and `%` match any run,
- *   `_` one character, and `\\` makes the next character literal.
+ *   `_` one character, and `\\` makes the next character literal; a pattern
+ *   ending in a lone `\\` returns error 22025, as Postgres does.
  * - .or() parses PostgREST's logic-tree string (`a.eq.x,b.ilike."%y%"`), with
  *   double-quoted values and their \\" / \\\\ escapes, and throws on an
  *   unquoted value holding a reserved character. Only flat lists of
@@ -55,7 +56,9 @@ function matchesLike(value, pattern, caseInsensitive = false) {
     const c = chars[i];
     if (c === '\\') {
       i++;
-      if (i < chars.length) re += chars[i].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      // Postgres: ERROR 22025 "LIKE pattern must not end with escape character"
+      if (i >= chars.length) throw Object.assign(new Error('LIKE pattern must not end with escape character'), { pgCode: '22025' });
+      re += chars[i].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     } else if (c === '%') re += '.*';
     else if (c === '_') re += '.';
     else re += c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -175,7 +178,13 @@ function createFakeDb(seed = {}, { columns = {} } = {}) {
   function run(q, mode) {
     if (q.op === null) throw new Error(`fake-db: query on ${q.table} has no operation`);
     const rows = tables[q.table];
-    const matched = rows.filter((r) => q.filters.every((f) => test(r, f)));
+    let matched;
+    try {
+      matched = rows.filter((r) => q.filters.every((f) => test(r, f)));
+    } catch (err) {
+      if (!err.pgCode) throw err;
+      return { data: null, error: { code: err.pgCode, message: err.message } };
+    }
     const cardinalityError = (n) =>
       (mode === 'single' && n !== 1) || (mode === 'maybeSingle' && n > 1)
         ? { code: 'PGRST116', message: `JSON object requested, ${n} rows returned` }

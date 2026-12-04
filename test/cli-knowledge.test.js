@@ -273,7 +273,33 @@ describe('knowledge search', () => {
     expect(mockStorage.searchKnowledge).not.toHaveBeenCalled();
   });
 
-  test.each(['0', '-1', '2.5', 'ten'])('--limit %s exits 1 without a storage call', async (limit) => {
+  test('more than 20 words exits 1 before any storage call', async () => {
+    const words = Array.from({ length: 21 }, (_, i) => `w${i}`);
+    const { errors, exitCode } = await runCLI(['knowledge', 'search', ...words]);
+
+    expect(exitCode).toBe(1);
+    expect(errors.join('\n')).toMatch(/^knowledge search: too many words \(21; at most 20\)/);
+    expect(mockStorage.searchKnowledge).not.toHaveBeenCalled();
+  });
+
+  test('a query over 500 characters exits 1 before any storage call', async () => {
+    const { errors, exitCode } = await runCLI(['knowledge', 'search', 'x'.repeat(501)]);
+
+    expect(exitCode).toBe(1);
+    expect(errors.join('\n')).toMatch(/^knowledge search: query too long \(501 characters; at most 500\)/);
+    expect(mockStorage.searchKnowledge).not.toHaveBeenCalled();
+  });
+
+  test('20 words and 500 characters are accepted', async () => {
+    mockStorage.searchKnowledge.mockResolvedValue([]);
+    const twenty = await runCLI(['knowledge', 'search', ...Array.from({ length: 20 }, (_, i) => `w${i}`)]);
+    expect(twenty.exitCode).toBe(0);
+    const long = await runCLI(['knowledge', 'search', 'x'.repeat(500)]);
+    expect(long.exitCode).toBe(0);
+    expect(mockStorage.searchKnowledge).toHaveBeenCalledTimes(2);
+  });
+
+  test.each(['0', '-1', '2.5', 'ten', '99999999999999999999'])('--limit %s exits 1 without a storage call', async (limit) => {
     const { errors, exitCode } = await runCLI(['knowledge', 'search', 'pump', `--limit=${limit}`]);
 
     expect(exitCode).toBe(1);
@@ -285,6 +311,9 @@ describe('knowledge search', () => {
     const { output, exitCode } = await runCLI(['knowledge', '--help']);
 
     expect(exitCode).toBe(0);
-    expect(output.join('\n')).toMatch(/search <text> \[--prefix <path>\] \[--limit <n>\]/);
+    const help = output.join('\n');
+    expect(help).toMatch(/search <text> \[--prefix <path>\] \[--limit <n>\]/);
+    expect(help).toMatch(/--prefix is a case-sensitive path prefix/);
+    expect(help).toMatch(/A word starting with - is read as a flag/);
   });
 });

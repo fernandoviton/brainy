@@ -73,6 +73,10 @@ describe('searchKnowledge', () => {
     expect(await paths('bright-plumbing.md')).toEqual(['contractors/bright-plumbing.md']);
   });
 
+  test('a * in a word matches exactly one character', async () => {
+    expect(await paths('50*50')).toEqual(['finance/discounts.md', 'finance/other.md']);
+  });
+
   test('a * in a word does not match any run of characters', async () => {
     expect(await paths('Got*points')).toEqual([]);
   });

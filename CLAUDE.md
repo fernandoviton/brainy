@@ -47,7 +47,7 @@ The resources (**todo**, **capture**, **knowledge**, **recurrence**) support `li
 - a value-taking flag with no value (`todo update x --status` — this used to write `status: true`)
 - a boolean flag given a value (`knowledge upsert --stdin a/b.md` — this used to swallow the path)
 - an unsupported `--format` value (`--format jsonn`)
-- an **extra positional argument** (`todo update my-task active`, `todo list inbox`) — positionals are never shorthand for flags (the one exception is `knowledge search`, where every word after `search` is part of the query)
+- an **extra positional argument** (`todo update my-task active`, `todo list inbox`) — positionals are never shorthand for flags (the one exception is `knowledge search`, where every word after `search` is part of the query, except words starting with `-`, which are still read as flags)
 - **empty or whitespace-only content** from `--file`/`--stdin` on `todo create`/`todo update`/`knowledge upsert`, and `--stdin` with nothing piped in
 - a missing required argument: `todo create` without `--name`, `todo archive` without `--summary-text`, `todo update <name>` with no field flag
 
@@ -90,7 +90,7 @@ Utilities: `check-integrity`, `promote-scheduled`, `backup`, `job`, `scheduler` 
 - `todo upcoming [--days <n> | --from <d> --to <d>] [--category <c>]` — what's due (default: next 30 days, overdue included), plus projected repeats of recurring TODOs
 - `capture list [--all]` · `capture get <id>` · `capture process <id>`
 - `knowledge list [--prefix <path>]` · `knowledge get <path> [--out <file>]` · `knowledge upsert <path> --file <f> [--summary <s>] [--if-version <v>]`
-- `knowledge search <text> [--prefix <path>] [--limit <n>]` — entries whose path, summary or content contain **every** word of `<text>` (case-insensitive, any order; `"Bright Plumbing"` and `Bright Plumbing` are the same query). Search here before opening entries or creating a new one. Matches are literal (`%`, `_` are not wildcards; a `*` matches any one character). `--format json` gives path, topic, summary, updated_at
+- `knowledge search <text> [--prefix <path>] [--limit <n>]` — entries whose path, summary or content contain **every** word of `<text>` (case-insensitive, any order; `"Bright Plumbing"` and `Bright Plumbing` are the same query). Search here before opening entries or creating a new one. Matches are literal (`%`, `_` are not wildcards; a `*` matches any one character). At most 20 words / 500 characters. A word starting with `-` is read as a flag (`-h` prints help), so put it inside a longer quoted string. `--prefix` is a case-sensitive, literal path prefix. `--format json` gives path, topic, summary, updated_at
 - `todo get <name> --out <file>` writes just the notes to a file (send them back with `todo update <name> --field notes --file <file>`)
 
 **`knowledge upsert` requires exactly one content source with non-empty content** — `--file <path>` (preferred) or `--stdin`, on *every* call. It replaces the entry's whole body, so an upsert with no source, an empty file, an unpiped `--stdin`, or both sources at once would blank or silently half-write a live entry; every one of those exits 1 before touching storage. There is no metadata-only edit: to change `--topic`/`--summary`, `knowledge get <path>` first and re-send the full body with it. On an existing entry, a `--topic`/`--summary` you leave out keeps its current value.

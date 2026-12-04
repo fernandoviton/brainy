@@ -78,6 +78,12 @@ describe('like / ilike patterns', () => {
     expect(await names(words().from('t').select('id').like('name', 'a_b'))).toEqual(['4', '5']);
     expect(await names(words().from('t').select('id').like('name', '%:\\\\%'))).toEqual(['6']);
   });
+
+  test('a pattern ending in a lone backslash is an error, as in Postgres', async () => {
+    const { data, error } = await words().from('t').select('id').like('name', 'abc\\');
+    expect(data).toBeNull();
+    expect(error).toMatchObject({ code: '22025' });
+  });
 });
 
 // .or() takes a PostgREST logic-tree string; the fake parses it the way
