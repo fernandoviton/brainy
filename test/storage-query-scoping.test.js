@@ -38,13 +38,13 @@ const validJob = {
 function seed() {
   return {
     brainy_todos: [
-      { id: 't1', user_id: U, name: 'alpha', status: 'active', created_at: '2026-01-01', event_id: 'ev1-aaaa' },
+      { id: 't1', user_id: U, name: 'alpha', status: 'active', created_at: '2026-01-01', event_id: 'eeee1111-aaaa' },
       { id: 't2', user_id: U, name: 'beta', status: 'scheduled', scheduled_date: '2000-01-01', recurrence_id: 'r1', created_at: '2026-01-02' },
       { id: 't3', user_id: U, name: 'gamma', status: 'scheduled', scheduled_date: '2999-01-01', created_at: '2026-01-03' },
       // Legacy row breaking the app-level invariant (the database only checks
       // scheduled => scheduled_date): promoteScheduled must leave it alone.
       { id: 't4', user_id: U, name: 'legacy', status: 'active', scheduled_date: '2000-01-01', created_at: '2026-01-04' },
-      { id: 'o1', user_id: OTHER, name: 'alpha', status: 'scheduled', scheduled_date: '2000-01-01', recurrence_id: 'or1', created_at: '2026-01-01', event_id: 'ev1-aaaa' },
+      { id: 'o1', user_id: OTHER, name: 'alpha', status: 'scheduled', scheduled_date: '2000-01-01', recurrence_id: 'or1', created_at: '2026-01-01', event_id: 'eeee1111-aaaa' },
     ],
     brainy_todo_collateral: [
       { id: 'c1', user_id: U, todo_id: 't1', filename: 'notes.txt', content_type: 'text/plain', text_content: 'alpha notes' },
@@ -58,12 +58,15 @@ function seed() {
       { id: 'or1', user_id: OTHER, name: 'beta', every_n: 1, unit: 'week', anchor: 'fixed', lead_days: 7, status: 'active', category: 'home' },
     ],
     brainy_archive_entries: [
-      { id: 'a1', user_id: U, recurrence_id: 'r1', todo_name: 'beta', outcome: 'done', completion_date: '2026-05-01', event_id: 'ev1-aaaa' },
+      { id: 'a1', user_id: U, recurrence_id: 'r1', todo_name: 'beta', outcome: 'done', completion_date: '2026-05-01', event_id: 'eeee1111-aaaa' },
       { id: 'a2', user_id: U, recurrence_id: 'r1', todo_name: 'beta', outcome: 'skipped', completion_date: '2026-06-01' },
       { id: 'a3', user_id: U, recurrence_id: 'r2', todo_name: 'filters', outcome: 'done', completion_date: '2026-07-01' },
       // An earlier one-off TODO that happened to be called 'beta': not part of the rule's history.
       { id: 'a4', user_id: U, recurrence_id: null, todo_name: 'beta', outcome: 'done', completion_date: '2026-09-01' },
-      { id: 'oa1', user_id: OTHER, recurrence_id: 'or1', todo_name: 'beta', outcome: 'done', completion_date: '2026-08-01', event_id: 'ev1-aaaa' },
+      { id: 'oa1', user_id: OTHER, recurrence_id: 'or1', todo_name: 'beta', outcome: 'done', completion_date: '2026-08-01', event_id: 'eeee1111-aaaa' },
+      // Completed follow-ups of ev1: the link survives only in the snapshot.
+      { id: 'a5', user_id: U, todo_name: 'pay-invoice', outcome: 'done', completion_date: '2026-11-25', todo_snapshot: { name: 'pay-invoice', event_id: 'eeee1111-aaaa' } },
+      { id: 'oa2', user_id: OTHER, todo_name: 'theirs', outcome: 'done', completion_date: '2026-11-26', todo_snapshot: { event_id: 'eeee1111-aaaa' } },
     ],
     brainy_archive_summaries: [{ id: 's1', user_id: U, year_month: '2026_05', content: '# May' }],
     brainy_knowledge: [
@@ -114,10 +117,10 @@ function seed() {
     // ev1 is the job behind archive row a1 and follow-up TODO t1; another
     // user's event reuses its id prefix, source_ref, vendor and asset.
     brainy_events: [
-      { id: 'ev1-aaaa', user_id: U, kind: 'job', title: 'Replaced pump', occurred_on: '2026-11-20', vendor: 'Bright Plumbing', asset: 'Liberty LCU-20S', amount: 412, source: 'email', source_ref: 'msg-1', created_at: '2026-11-20T10:00:00Z' },
-      { id: 'ev2-bbbb', user_id: U, kind: 'maintenance', title: 'Oiled boards', occurred_on: '2026-10-01', asset: 'Cutting boards', source: 'manual', created_at: '2026-10-01T10:00:00Z' },
-      { id: 'ev3-cccc', user_id: U, kind: 'job', title: 'Backflow test', occurred_on: '2025-11-30', vendor: 'Backflows Northwest', source: 'manual', created_at: '2025-11-30T10:00:00Z' },
-      { id: 'ev1-oooo', user_id: OTHER, kind: 'job', title: 'Theirs', occurred_on: '2026-11-21', vendor: 'Bright Plumbing', asset: 'Liberty LCU-20S', source: 'email', source_ref: 'msg-1', created_at: '2026-11-21T10:00:00Z' },
+      { id: 'eeee1111-aaaa', user_id: U, kind: 'job', title: 'Replaced pump', occurred_on: '2026-11-20', vendor: 'Bright Plumbing', asset: 'Liberty LCU-20S', amount: 412, source: 'email', source_ref: 'msg-1', created_at: '2026-11-20T10:00:00Z' },
+      { id: 'eeee2222-bbbb', user_id: U, kind: 'maintenance', title: 'Oiled boards', occurred_on: '2026-10-01', asset: 'Cutting boards', source: 'manual', created_at: '2026-10-01T10:00:00Z' },
+      { id: 'eeee3333-cccc', user_id: U, kind: 'job', title: 'Backflow test', occurred_on: '2025-11-30', vendor: 'Backflows Northwest', source: 'manual', created_at: '2025-11-30T10:00:00Z' },
+      { id: 'eeee1111-ffff', user_id: OTHER, kind: 'job', title: 'Theirs', occurred_on: '2026-11-21', vendor: 'Bright Plumbing', asset: 'Liberty LCU-20S', source: 'email', source_ref: 'msg-1', created_at: '2026-11-21T10:00:00Z' },
     ],
   };
 }
@@ -224,14 +227,14 @@ describe('user scoping', () => {
     ['recordRunEvents', 'recordRunEvents', () => storage.recordRunEvents([{ runId: 'run1', action: 'a', targetType: 'todo' }])],
     ['listReports', 'listReports', () => storage.listReports({ jobName: 'nightly' })],
     ['countCycleRuns', 'countCycleRuns', () => storage.countCycleRuns('2026-10-01T00:00:00Z')],
-    ['createTodo (with event link)', 'createTodo', () => storage.createTodo({ name: 'pay-it', event_id: 'ev1-aaaa' })],
+    ['createTodo (with event link)', 'createTodo', () => storage.createTodo({ name: 'pay-it', event_id: 'eeee1111-aaaa' })],
     ['updateTodo (event link)', 'updateTodo', () => storage.updateTodo('alpha', { event_id: null })],
     ['recordEvent', 'recordEvent', () => storage.recordEvent({ kind: 'job', title: 't', occurred_on: '2026-12-01', vendor: 'V' })],
     ['listEvents (every filter)', 'listEvents', () => storage.listEvents({ kind: 'job', since: '2026-01-01', until: '2026-12-31', vendor: 'bright', asset: 'lcu', limit: 10 })],
-    ['getEvent', 'getEvent', () => storage.getEvent('ev1-aaaa')],
-    ['resolveEventId (prefix)', 'resolveEventId', () => storage.resolveEventId('ev1')],
-    ['payEvent', 'payEvent', () => storage.payEvent('ev1-aaaa', { paid_on: '2026-12-01', paid_amount: 412 })],
-    ['deleteEvent', 'deleteEvent', () => storage.deleteEvent('ev2-bbbb')],
+    ['getEvent', 'getEvent', () => storage.getEvent('eeee1111-aaaa')],
+    ['resolveEventId (prefix)', 'resolveEventId', () => storage.resolveEventId('eeee1')],
+    ['payEvent', 'payEvent', () => storage.payEvent('eeee1111-aaaa', { paid_on: '2026-12-01', paid_amount: 412 })],
+    ['deleteEvent', 'deleteEvent', () => storage.deleteEvent('eeee2222-bbbb')],
     ['listEventKinds', 'listEventKinds', () => storage.listEventKinds()],
     ['getSchedulerState', 'getSchedulerState', () => storage.getSchedulerState()],
     ['saveSchedulerState', 'saveSchedulerState', () => storage.saveSchedulerState({ host: 'vm', last_tick_at: 't9' })],
@@ -653,39 +656,41 @@ describe('event queries', () => {
   const ids = (rows) => rows.map((r) => r.id);
 
   test('listEvents returns only the user\'s events, newest first, filtered', async () => {
-    expect(ids(await storage.listEvents())).toEqual(['ev1-aaaa', 'ev2-bbbb', 'ev3-cccc']);
-    expect(ids(await storage.listEvents({ kind: 'job' }))).toEqual(['ev1-aaaa', 'ev3-cccc']);
-    expect(ids(await storage.listEvents({ since: '2026-01-01', until: '2026-10-31' }))).toEqual(['ev2-bbbb']);
-    expect(ids(await storage.listEvents({ vendor: 'bright plumb' }))).toEqual(['ev1-aaaa']);
-    expect(ids(await storage.listEvents({ asset: 'BOARDS' }))).toEqual(['ev2-bbbb']);
-    expect(ids(await storage.listEvents({ limit: 1 }))).toEqual(['ev1-aaaa']);
+    expect(ids(await storage.listEvents())).toEqual(['eeee1111-aaaa', 'eeee2222-bbbb', 'eeee3333-cccc']);
+    expect(ids(await storage.listEvents({ kind: 'job' }))).toEqual(['eeee1111-aaaa', 'eeee3333-cccc']);
+    expect(ids(await storage.listEvents({ since: '2026-01-01', until: '2026-10-31' }))).toEqual(['eeee2222-bbbb']);
+    expect(ids(await storage.listEvents({ vendor: 'bright plumb' }))).toEqual(['eeee1111-aaaa']);
+    expect(ids(await storage.listEvents({ asset: 'BOARDS' }))).toEqual(['eeee2222-bbbb']);
+    expect(ids(await storage.listEvents({ limit: 1 }))).toEqual(['eeee1111-aaaa']);
   });
 
   test('getEvent links only the user\'s own archive rows and TODOs', async () => {
-    const ev = await storage.getEvent('ev1-aaaa');
+    const ev = await storage.getEvent('eeee1111-aaaa');
     expect(ev.title).toBe('Replaced pump');
     expect(ev.archive).toEqual([{ todo_name: 'beta', completion_date: '2026-05-01' }]);
     expect(ev.follow_ups.map((t) => t.name)).toEqual(['alpha']);
-    expect(await storage.getEvent('ev1-oooo')).toBeNull();
+    expect(ev.completed_follow_ups).toEqual([{ todo_name: 'pay-invoice', completion_date: '2026-11-25' }]);
+    expect(await storage.getEvent('eeee1111-ffff')).toBeNull();
   });
 
   test('resolveEventId matches only the user\'s ids', async () => {
-    expect(await storage.resolveEventId('ev1')).toBe('ev1-aaaa');
-    expect(await storage.resolveEventId('ev1-o')).toBeNull();
-    await expect(storage.resolveEventId('ev')).rejects.toThrow(/Ambiguous/);
+    // eeee1111-ffff is another user's: no ambiguity, and not found.
+    expect(await storage.resolveEventId('eeee1')).toBe('eeee1111-aaaa');
+    expect(await storage.resolveEventId('eeee1111-f')).toBeNull();
+    await expect(storage.resolveEventId('eeee')).rejects.toThrow(/Ambiguous/);
   });
 
   test('payEvent writes only that event', async () => {
-    await storage.payEvent('ev1-aaaa', { paid_on: '2026-12-01', paid_amount: 412, payment_ref: 'chk' });
-    expectQuery(db, { table: 'brainy_events', op: 'update', filters: [byUser, ['eq', 'id', 'ev1-aaaa']] });
+    await storage.payEvent('eeee1111-aaaa', { paid_on: '2026-12-01', paid_amount: 412, payment_ref: 'chk' });
+    expectQuery(db, { table: 'brainy_events', op: 'update', filters: [byUser, ['eq', 'id', 'eeee1111-aaaa']] });
     const paid = db.rows('brainy_events').filter((r) => r.paid_on).map((r) => r.id);
-    expect(paid).toEqual(['ev1-aaaa']);
+    expect(paid).toEqual(['eeee1111-aaaa']);
   });
 
   test('deleteEvent deletes only that event', async () => {
-    await storage.deleteEvent('ev2-bbbb');
-    expectQuery(db, { table: 'brainy_events', op: 'delete', filters: [byUser, ['eq', 'id', 'ev2-bbbb']] });
-    expect(ids(db.rows('brainy_events'))).toEqual(['ev1-aaaa', 'ev3-cccc', 'ev1-oooo']);
-    await expect(storage.deleteEvent('ev1-oooo')).rejects.toThrow(/not found/);
+    await storage.deleteEvent('eeee2222-bbbb');
+    expectQuery(db, { table: 'brainy_events', op: 'delete', filters: [byUser, ['eq', 'id', 'eeee2222-bbbb']] });
+    expect(ids(db.rows('brainy_events'))).toEqual(['eeee1111-aaaa', 'eeee3333-cccc', 'eeee1111-ffff']);
+    await expect(storage.deleteEvent('eeee1111-ffff')).rejects.toThrow(/not found/);
   });
 });

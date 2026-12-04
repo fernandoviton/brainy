@@ -51,6 +51,14 @@ function segments(p) {
   return String(p).split('/').filter(Boolean);
 }
 
+// A storage path that maps to a file inside files/: relative, with no `.` or
+// `..` segment, backslash or drive letter that could point elsewhere.
+function isSafeStoragePath(p) {
+  const s = String(p);
+  if (!s || s.startsWith('/') || /\\|^[A-Za-z]:/.test(s)) return false;
+  return segments(s).every((seg) => seg !== '.' && seg !== '..');
+}
+
 function todoToMarkdown(todo) {
   const fields = [
     'name', 'status', 'priority', 'category',
@@ -191,13 +199,25 @@ async function exportBackup({
   ];
   const seen = new Set();
   let filesDownloaded = 0;
+  // One missing or odd file must not stop every later backup: report it and go on.
+  const fileErrors = [];
   for (const row of binaryRows) {
     const sp = row.storage_path;
     if (!sp || seen.has(sp)) continue;
     seen.add(sp);
+    if (!isSafeStoragePath(sp)) {
+      fileErrors.push({ storage_path: sp, error: 'unsafe path (absolute, or with . or .. segments)' });
+      continue;
+    }
     const dest = path.join(targetPath, 'files', ...segments(sp));
     if (fs.existsSync(dest)) continue;
-    const buffer = await storage.downloadMedia(sp);
+    let buffer;
+    try {
+      buffer = await storage.downloadMedia(sp);
+    } catch (err) {
+      fileErrors.push({ storage_path: sp, error: err.message || String(err) });
+      continue;
+    }
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     fs.writeFileSync(dest, buffer);
     filesDownloaded += 1;
@@ -214,6 +234,7 @@ async function exportBackup({
     events: (data.events || []).length,
     files: seen.size,
     filesDownloaded,
+    fileErrors: fileErrors.length,
   };
 
   const newManifest = {
@@ -243,6 +264,7 @@ async function exportBackup({
     targetPath,
     counts,
     filesDownloaded,
+    fileErrors,
     committed: hasChanges,
     git: gitStats,
     durationMs: Date.now() - started,
@@ -272,10 +294,15 @@ function formatBackupResult(result) {
   const commitPart = result.committed
     ? `committed +${g.insertions || 0}/-${g.deletions || 0} across ${g.files || 0} files`
     : 'no content changes to commit';
+  const errors = result.fileErrors || [];
+  const errorPart = errors.length
+    ? ` · ⚠ ${errors.length} file${errors.length === 1 ? '' : 's'} could not be downloaded: ` +
+      errors.map((e) => `${e.storage_path} (${e.error})`).join('; ')
+    : '';
   return (
     `🧠 Backup complete — ${c.todos || 0} todos, ${c.knowledge || 0} knowledge, ` +
     `${c.captures || 0} captures, ${c.files || 0} files (${c.filesDownloaded || 0} new) · ` +
-    `${commitPart} → ${result.targetPath} (${result.durationMs}ms)`
+    `${commitPart} → ${result.targetPath} (${result.durationMs}ms)${errorPart}`
   );
 }
 

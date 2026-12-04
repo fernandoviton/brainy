@@ -41,6 +41,7 @@
  * - eq compares strictly (no type coercion).
  * - A second .select() on the same query keeps the first column list.
  * - .not(col, 'in', ...) is unsupported (the real client wants a '(a,b)' string).
+ * - Filters take a JSON field as PostgREST's `col->>key` (compared as text).
  */
 
 const FILTERS = ['eq', 'neq', 'in', 'is', 'like', 'ilike', 'lte', 'gte', 'lt', 'gt'];
@@ -103,10 +104,19 @@ function parseOrFilter(text) {
   return conditions;
 }
 
+// A column's value, or a JSON field's as text for PostgREST's `col->>key`.
+function cell(row, col) {
+  const m = /^(\w+)->>(\w+)$/.exec(col);
+  if (!m) return row[col];
+  const json = row[m[1]];
+  const v = json && typeof json === 'object' ? json[m[2]] : undefined;
+  return v === undefined || v === null ? null : (typeof v === 'string' ? v : JSON.stringify(v));
+}
+
 function test(row, [op, col, a, b]) {
   // .or('a.eq.x,b.ilike.y') is stored as ['or', [[op, col, value], ...]]: any condition
   if (op === 'or') return col.some((cond) => test(row, cond));
-  const v = row[col];
+  const v = cell(row, col);
   const isNull = v === null || v === undefined;
   switch (op) {
     case 'eq': return !isNull && v === a;
@@ -153,6 +163,8 @@ function createFakeDb(seed = {}, { columns = {} } = {}) {
   }
 
   function checkColumn(table, col, where) {
+    const json = /^(\w+)->>\w+$/.exec(col);
+    if (json) col = json[1];
     if (!schema[table].has(col)) throw new Error(`fake-db: ${table} has no column '${col}' (in ${where})`);
   }
   function checkSelectList(table, list, where) {

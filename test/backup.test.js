@@ -271,6 +271,42 @@ describe('exportBackup — file tree', () => {
     expect(fs.readFileSync(path.join(targetPath, 'todos', 'pay-invoice.md'), 'utf8')).toContain('event_id: ev1');
   });
 
+  test('a file that fails to download is reported, and the rest of the backup still runs', async () => {
+    const targetPath = tmpTarget();
+    const storage = fakeStore({
+      events: [{ id: 'ev1', occurred_on: '2026-11-20', storage_path: 'user123/events/missing.pdf' }],
+      captureMedia: [{ storage_path: 'user123/captures/abc/photo.png' }],
+      knowledge: [{ path: 'a.md', content: 'A' }],
+    });
+    storage.downloadMedia.mockImplementation(async (p) => {
+      if (p.includes('missing')) throw new Error('Object not found');
+      return Buffer.from('ok');
+    });
+    const result = await callExport({ storage, targetPath, force: true });
+    expect(result.fileErrors).toEqual([{ storage_path: 'user123/events/missing.pdf', error: 'Object not found' }]);
+    expect(result.counts.fileErrors).toBe(1);
+    expect(fs.existsSync(path.join(targetPath, 'files', 'user123', 'captures', 'abc', 'photo.png'))).toBe(true);
+    expect(fs.readFileSync(path.join(targetPath, 'knowledge', 'a.md'), 'utf8')).toBe('A');
+    expect(formatBackupResult(result)).toMatch(/1 file could not be downloaded: user123\/events\/missing\.pdf \(Object not found\)/);
+  });
+
+  test.each(['user123/../../escape.txt', '/etc/passwd', 'user123/./x', 'C:\\x\\y'])(
+    'refuses a storage path that could leave the backup folder: %s', async (bad) => {
+      const targetPath = tmpTarget();
+      const storage = fakeStore({ captureMedia: [{ storage_path: bad }] });
+      const result = await callExport({ storage, targetPath, force: true });
+      expect(storage.downloadMedia).not.toHaveBeenCalled();
+      expect(result.fileErrors).toEqual([{ storage_path: bad, error: expect.stringMatching(/unsafe path/) }]);
+      expect(fs.existsSync(path.join(targetPath, '..', 'escape.txt'))).toBe(false);
+    });
+
+  test('a store without events (old exportAll) still backs up', async () => {
+    const targetPath = tmpTarget();
+    const storage = fakeStore({ knowledge: [{ path: 'a.md', content: 'A' }] });
+    const result = await callExport({ storage, targetPath, force: true });
+    expect(result.counts.events).toBe(0);
+  });
+
   test('downloads binary files to files/<storage_path>', async () => {
     const targetPath = tmpTarget();
     const storage = fakeStore({

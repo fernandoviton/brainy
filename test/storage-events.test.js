@@ -111,16 +111,22 @@ describe('listEvents', () => {
 
 describe('getEvent', () => {
   test('returns the event with the archive rows it came from and its follow-up TODOs', async () => {
-    routeTables({
+    const chains = routeTables({
       brainy_events: [{ data: { id: 'e1', title: 'Replaced pump' }, error: null }],
-      brainy_archive_entries: [{ data: [{ todo_name: 'fix-pump', completion_date: '2026-11-20' }], error: null }],
+      brainy_archive_entries: [
+        { data: [{ todo_name: 'fix-pump', completion_date: '2026-11-20' }], error: null },
+        { data: [{ todo_name: 'pay-invoice-307', completion_date: '2026-11-25' }], error: null },
+      ],
       brainy_todos: [{ data: [{ name: 'pay-invoice', status: 'active', due: '2026-12-10' }], error: null }],
     });
     expect(await storage.getEvent('e1')).toEqual({
       id: 'e1', title: 'Replaced pump',
       archive: [{ todo_name: 'fix-pump', completion_date: '2026-11-20' }],
       follow_ups: [{ name: 'pay-invoice', status: 'active', due: '2026-12-10' }],
+      completed_follow_ups: [{ todo_name: 'pay-invoice-307', completion_date: '2026-11-25' }],
     });
+    // Completed follow-ups are found by the link kept in their snapshot.
+    expect(chains.brainy_archive_entries[1].calls).toContainEqual(['eq', 'todo_snapshot->>event_id', 'e1']);
   });
 
   test('returns null when there is no such event', async () => {
@@ -130,16 +136,29 @@ describe('getEvent', () => {
 });
 
 describe('resolveEventId', () => {
-  test('a full id is returned as is, a prefix is matched, an ambiguous one is an error', async () => {
-    expect(await storage.resolveEventId('0f8e2c1a-1111-2222-3333-444455556666')).toBe('0f8e2c1a-1111-2222-3333-444455556666');
+  test('a full id is returned (lowercased), a prefix is matched, an ambiguous one is an error', async () => {
+    expect(await storage.resolveEventId('0F8E2C1A-1111-2222-3333-444455556666')).toBe('0f8e2c1a-1111-2222-3333-444455556666');
     routeTables({ brainy_events: [
-      { data: [{ id: 'abc12345-x' }, { id: 'abd00000-y' }], error: null },
-      { data: [{ id: 'abc12345-x' }, { id: 'abd00000-y' }], error: null },
+      { data: [{ id: 'abc12345-x' }, { id: 'abc00000-y' }], error: null },
+      { data: [{ id: 'abc12345-x' }, { id: 'abc00000-y' }], error: null },
       { data: [{ id: 'abc12345-x' }], error: null },
     ] });
-    expect(await storage.resolveEventId('abc')).toBe('abc12345-x');
-    await expect(storage.resolveEventId('ab')).rejects.toThrow(/Ambiguous event ID prefix 'ab'/);
-    expect(await storage.resolveEventId('fff')).toBeNull();
+    expect(await storage.resolveEventId('ABC1')).toBe('abc12345-x');
+    await expect(storage.resolveEventId('abc0')).resolves.toBe('abc00000-y');
+    expect(await storage.resolveEventId('ffff')).toBeNull();
+  });
+
+  test('ambiguous prefixes are an error', async () => {
+    routeTables({ brainy_events: [{ data: [{ id: 'abcd1111-x' }, { id: 'abcd2222-y' }], error: null }] });
+    await expect(storage.resolveEventId('abcd')).rejects.toThrow(/Ambiguous event ID prefix 'abcd'/);
+  });
+
+  test('a prefix needs 4 characters; a non-hex or malformed id matches nothing, without a query', async () => {
+    await expect(storage.resolveEventId('0f8')).rejects.toThrow(/at least 4 characters/);
+    expect(await storage.resolveEventId('zzzz')).toBeNull();
+    expect(await storage.resolveEventId('0f8e2c1a-1111-2222-3333-44445555666x')).toBeNull();
+    expect(await storage.resolveEventId('0f8e2c1a11112222333344445555666612ab')).toBeNull();
+    expect(supabase.from).not.toHaveBeenCalled();
   });
 });
 

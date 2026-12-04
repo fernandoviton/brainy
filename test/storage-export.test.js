@@ -54,6 +54,29 @@ describe('exportAll', () => {
     expect(result.events).toEqual(byTable.brainy_events);
   });
 
+  test('before setup.sql adds brainy_events, exports no events instead of failing', async () => {
+    mockSupabase.supabase.from.mockImplementation((table) => {
+      if (table !== 'brainy_events') return chainReturning([]);
+      const chain = chainReturning([]);
+      chain.then = (resolve) => resolve({
+        data: null,
+        error: { code: 'PGRST205', message: "Could not find the table 'public.brainy_events' in the schema cache" },
+      });
+      return chain;
+    });
+    const result = await storage.exportAll();
+    expect(result.events).toEqual([]);
+  });
+
+  test('other errors still fail the export', async () => {
+    mockSupabase.supabase.from.mockImplementation(() => {
+      const chain = chainReturning([]);
+      chain.then = (resolve) => resolve({ data: null, error: { code: '42501', message: 'permission denied' } });
+      return chain;
+    });
+    await expect(storage.exportAll()).rejects.toMatchObject({ code: '42501' });
+  });
+
   test('scopes every query to the authenticated user', async () => {
     const chains = [];
     mockSupabase.supabase.from.mockImplementation(() => {

@@ -401,15 +401,26 @@ async function upsertKnowledge({ path: knowledgePath, content, topic, summary, i
 // Binary blobs are referenced by storage_path; the caller downloads them via
 // downloadMedia. Keeping this here preserves the rule that only this file talks
 // to Supabase.
+// PostgREST's "not in the schema cache" errors (function, column, table), and
+// Postgres's undefined table/column: the database is older than this code.
+function isMissingSchema(error) {
+  return ['PGRST202', 'PGRST204', 'PGRST205', '42P01', '42703'].includes(error && error.code);
+}
+
 async function exportAll() {
   const userId = await getUserId();
 
-  async function all(table, columns) {
+  async function all(table, columns, { optional = false } = {}) {
     const { data, error } = await supabase
       .from(table)
       .select(columns)
       .eq('user_id', userId);
-    if (error) throw error;
+    if (error) {
+      // A table setup.sql hasn't created yet (pushed code, SQL not yet run):
+      // back up everything else rather than nothing.
+      if (optional && isMissingSchema(error)) return [];
+      throw error;
+    }
     return data || [];
   }
 
@@ -437,7 +448,7 @@ async function exportAll() {
     all('brainy_scheduled_jobs', '*'),
     all('brainy_recurrences', '*'),
     // brainy_event_kinds is left out: it's shared (no user_id) and seeded by setup.sql.
-    all('brainy_events', '*'),
+    all('brainy_events', '*', { optional: true }),
   ]);
 
   return {
@@ -738,8 +749,16 @@ async function listEvents({ kind, since, until, vendor, asset, limit = 50 } = {}
 
 // A full id, or the unique event whose id starts with `id` (the 8-character
 // short form the CLI prints). null when nothing matches.
-async function resolveEventId(id) {
-  if (id.length === 36) return id;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const EVENT_ID_MIN_PREFIX = 4;
+
+async function resolveEventId(rawId) {
+  const id = String(rawId).trim().toLowerCase();
+  if (id.length >= 36) return UUID_RE.test(id) ? id : null;
+  if (id.length < EVENT_ID_MIN_PREFIX) {
+    throw new Error(`Event ID prefix '${rawId}' is too short: give at least ${EVENT_ID_MIN_PREFIX} characters (list prints 8)`);
+  }
+  if (!/^[0-9a-f-]+$/.test(id)) return null;
   const userId = await getUserId();
   const { data, error } = await supabase.from(EVENTS).select('id').eq('user_id', userId);
   if (error) throw error;
@@ -749,22 +768,29 @@ async function resolveEventId(id) {
   return matches[0].id;
 }
 
-// The event, the archive rows it was recorded from, and the TODOs that
-// follow up on it. null when there is no such event.
+// The event, the archive rows it was recorded from, the open TODOs that
+// follow up on it, and the completed ones (archived TODOs whose snapshot kept
+// the link). null when there is no such event.
 async function getEvent(id) {
   const userId = await getUserId();
   const { data, error } = await supabase.from(EVENTS).select('*').eq('user_id', userId).eq('id', id).maybeSingle();
   if (error) throw error;
   if (!data) return null;
-  const [archive, followUps] = await Promise.all([
+  const [archive, followUps, done] = await Promise.all([
     supabase.from('brainy_archive_entries').select('todo_name, completion_date')
       .eq('user_id', userId).eq('event_id', id),
     supabase.from('brainy_todos').select('name, status, due')
       .eq('user_id', userId).eq('event_id', id),
+    supabase.from('brainy_archive_entries').select('todo_name, completion_date')
+      .eq('user_id', userId).eq('todo_snapshot->>event_id', id),
   ]);
-  if (archive.error) throw archive.error;
-  if (followUps.error) throw followUps.error;
-  return { ...data, archive: archive.data || [], follow_ups: followUps.data || [] };
+  for (const r of [archive, followUps, done]) if (r.error) throw r.error;
+  return {
+    ...data,
+    archive: archive.data || [],
+    follow_ups: followUps.data || [],
+    completed_follow_ups: done.data || [],
+  };
 }
 
 // Set (or, with nulls, clear) the payment fields: the only fields that change
