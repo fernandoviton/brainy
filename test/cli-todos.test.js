@@ -47,57 +47,9 @@ beforeEach(() => {
   jest.clearAllMocks();
 });
 
-// ---------------------------------------------------------------------------
-// Chunk 1: has_folder removed
-// ---------------------------------------------------------------------------
-describe('todo list — no has_folder', () => {
-  test('plain text output does not contain has_folder', async () => {
-    mockStorage.listTodos.mockResolvedValue([
-      { name: 'fix-bug', summary: 'Fix the bug', status: 'active', priority: 'P1', category: 'dev', created_date: '2026-01-01', due: null, scheduled_date: null, blocked_by: [] },
-    ]);
-
-    const { output } = await runCLI(['todo', 'list']);
-    const full = output.join('\n');
-    expect(full).not.toContain('has_folder');
-    expect(full).toContain('fix-bug');
-  });
-
-  test('json output does not include has_folder key', async () => {
-    mockStorage.listTodos.mockResolvedValue([
-      { name: 'fix-bug', summary: 'Fix the bug', status: 'active', priority: 'P1', category: 'dev', created_date: '2026-01-01', due: null, scheduled_date: null, blocked_by: [] },
-    ]);
-
-    const { output } = await runCLI(['todo', 'list', '--format', 'json']);
-    const parsed = JSON.parse(output.join('\n'));
-    expect(parsed[0]).not.toHaveProperty('has_folder');
-  });
-});
-
-describe('todo get — no has_folder', () => {
-  test('plain text output does not contain has_folder', async () => {
-    mockStorage.getTodo.mockResolvedValue({
-      name: 'fix-bug', summary: 'Fix the bug', status: 'active', priority: 'P1',
-      category: 'dev', created_date: '2026-01-01', due: null, scheduled_date: null,
-      blocked_by: [], notes: 'some notes', collateral: [],
-    });
-
-    const { output } = await runCLI(['todo', 'get', 'fix-bug']);
-    const full = output.join('\n');
-    expect(full).not.toContain('has_folder');
-  });
-
-  test('json output does not include has_folder key', async () => {
-    mockStorage.getTodo.mockResolvedValue({
-      name: 'fix-bug', summary: 'Fix the bug', status: 'active', priority: 'P1',
-      category: 'dev', created_date: '2026-01-01', due: null, scheduled_date: null,
-      blocked_by: [], notes: null, collateral: [],
-    });
-
-    const { output } = await runCLI(['todo', 'get', 'fix-bug', '--format', 'json']);
-    const parsed = JSON.parse(output.join('\n'));
-    expect(parsed).not.toHaveProperty('has_folder');
-  });
-});
+// The has_folder column (dropped in eb9ac5b) is kept out of todo list/get by
+// storage's field mapping, not by the CLI, which prints whatever storage returns:
+// see 'getTodo / listTodos return only the known fields' in storage-todos.test.js.
 
 // ---------------------------------------------------------------------------
 // todo list — default to active, --all returns all

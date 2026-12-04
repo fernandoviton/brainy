@@ -13,10 +13,12 @@ beforeEach(() => {
 // storage-knowledge-versioning.test.js.
 
 describe('listKnowledge', () => {
+  // The format column was dropped (58c62da); the rows carry one anyway so the
+  // mapping, not just the select list, is what keeps it out.
   test('returns summary in each row, defaulting empty string; no format', async () => {
     mockSupabase.setMockResult([
-      { path: 'a.md', topic: 'A', summary: 'summary a' },
-      { path: 'b.md', topic: 'B', summary: null },
+      { path: 'a.md', topic: 'A', summary: 'summary a', format: 'yaml' },
+      { path: 'b.md', topic: 'B', summary: null, format: 'markdown' },
     ]);
 
     const result = await storage.listKnowledge();
@@ -25,7 +27,6 @@ describe('listKnowledge', () => {
       { path: 'a.md', topic: 'A', summary: 'summary a' },
       { path: 'b.md', topic: 'B', summary: '' },
     ]);
-    expect(result[0]).not.toHaveProperty('format');
 
     const chain = mockSupabase.supabase.from.mock.results[0].value;
     expect(chain.select).toHaveBeenCalled();
@@ -35,14 +36,18 @@ describe('listKnowledge', () => {
 });
 
 describe('getKnowledge', () => {
-  test('returns summary in shape, no format key', async () => {
+  // getKnowledge reads with select('*'), and sql/setup.sql never drops columns, so
+  // a database set up before 58c62da can still return the old format column.
+  test('returns only the known fields from a select(*) row, no format key', async () => {
     mockSupabase.setMockResult({
-      path: 'a.md', topic: 'A', content: 'body', summary: 'top-line',
+      id: 'k1', user_id: 'test-user-id', path: 'a.md', topic: 'A', content: 'body', summary: 'top-line',
+      format: 'yaml', created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-02T00:00:00Z',
     });
 
     const result = await storage.getKnowledge('a.md');
-    expect(result.summary).toBe('top-line');
-    expect(result).not.toHaveProperty('format');
+    expect(result).toEqual({
+      path: 'a.md', topic: 'A', summary: 'top-line', content: 'body', version: '2026-01-02T00:00:00Z',
+    });
   });
 
   test('returns summary: "" when DB value is null', async () => {

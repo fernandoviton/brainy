@@ -132,3 +132,55 @@ describe('promoteScheduled - clears scheduled_date', () => {
     expect(payloads[0]).toHaveProperty('scheduled_date', null);
   });
 });
+
+// has_folder was dropped from brainy_todos (eb9ac5b), but sql/setup.sql only
+// creates tables, it never drops columns, so a database set up before then can
+// still have it, and getTodo reads with select('*'). Only the explicit field
+// mapping here keeps it (and id, user_id, timestamps) out of the CLI's JSON.
+describe('getTodo / listTodos return only the known fields', () => {
+  function routeTables(byTable) {
+    mockSupabase.supabase.from.mockImplementation((table) => {
+      const result = byTable[table];
+      if (!result) throw new Error(`unexpected query on ${table}`);
+      const c = {};
+      for (const m of ['select', 'eq', 'order']) c[m] = jest.fn(() => c);
+      c.single = jest.fn(() => Promise.resolve(result));
+      c.then = (resolve, reject) => Promise.resolve(result).then(resolve, reject);
+      return c;
+    });
+  }
+
+  const row = {
+    id: 't1', user_id: 'test-user-id', name: 'fix-bug', summary: 'Fix the bug', status: 'active',
+    priority: 'P1', category: 'dev', created_date: '2026-01-01', due: null, scheduled_date: null,
+    blocked_by: [], notes: 'some notes', area: null, knowledge_path: null, recurrence_id: null,
+    created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-02T00:00:00Z',
+    has_folder: true,
+  };
+
+  test('getTodo returns exactly the known fields from a select(*) row (e.g. not the dropped has_folder)', async () => {
+    routeTables({
+      brainy_todos: { data: row, error: null },
+      brainy_todo_collateral: { data: [], error: null },
+    });
+
+    const todo = await storage.getTodo('fix-bug');
+
+    expect(todo).toEqual({
+      name: 'fix-bug', summary: 'Fix the bug', status: 'active', priority: 'P1', category: 'dev',
+      created_date: '2026-01-01', due: null, scheduled_date: null, blocked_by: [], notes: 'some notes',
+      area: null, knowledge_path: null, recurrence_id: null, recurrence: null, collateral: [],
+    });
+  });
+
+  test('listTodos returns exactly the known fields (e.g. not has_folder)', async () => {
+    routeTables({ brainy_todos: { data: [row], error: null } });
+
+    const todos = await storage.listTodos('active');
+
+    expect(todos).toEqual([{
+      name: 'fix-bug', summary: 'Fix the bug', status: 'active', priority: 'P1', category: 'dev',
+      created_date: '2026-01-01', due: null, scheduled_date: null, blocked_by: [],
+    }]);
+  });
+});

@@ -161,23 +161,10 @@ describe('capture delete', () => {
   });
 });
 
-describe('capture get - PDF filtering', () => {
-  test('shows .pdf.md but not the original PDF when both exist', async () => {
-    mockCaptureService.getCapture.mockResolvedValue({
-      id: 'abcd1234-0000-0000-0000-000000000000',
-      text: 'scanned doc',
-      processed_at: null,
-      created_at: '2026-04-04T10:00:00Z',
-      media: [{ filename: 'report.pdf.md' }],
-    });
-
-    const { output } = await runCLI(['capture', 'get', 'abcd1234-0000-0000-0000-000000000000']);
-
-    const joined = output.join('\n');
-    expect(joined).toContain('report.pdf.md');
-    expect(joined).not.toMatch(/\breport\.pdf\b(?!\.md)/);
-  });
-
+// Hiding a PDF that has a .pdf.md sibling is capture-service's job (its
+// filterConvertedPdfs, tested with both files in capture-service.test.js); the
+// CLI prints whatever media the service hands it.
+describe('capture get - prints the media the service returns', () => {
   test('shows PDF when no .pdf.md sibling exists', async () => {
     mockCaptureService.getCapture.mockResolvedValue({
       id: 'abcd1234-0000-0000-0000-000000000000',
@@ -209,19 +196,7 @@ describe('capture get - PDF filtering', () => {
   });
 });
 
-describe('capture media - PDF filtering', () => {
-  test('shows .pdf.md URL but not original PDF when both exist', async () => {
-    mockCaptureService.getCaptureMediaUrls.mockResolvedValue([
-      { filename: 'report.pdf.md', content_type: 'text/markdown', url: 'https://example.com/signed/report.pdf.md' },
-    ]);
-
-    const { output } = await runCLI(['capture', 'media', 'aaa']);
-
-    const joined = output.join('\n');
-    expect(joined).toContain('report.pdf.md');
-    expect(joined).not.toMatch(/\breport\.pdf\b(?!\.md)/);
-  });
-
+describe('capture media - prints the URLs the service returns', () => {
   test('shows PDF URL when no .pdf.md sibling exists', async () => {
     mockCaptureService.getCaptureMediaUrls.mockResolvedValue([
       { filename: 'report.pdf', content_type: 'application/pdf', url: 'https://example.com/signed/report.pdf' },

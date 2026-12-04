@@ -7,7 +7,7 @@ let dir;
 beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'brainy-media-')); });
 afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-test('downloads every (non-hidden) media file into <dest>/<capture id>/ and lists the paths', async () => {
+test('downloads every media file the capture service returns into <dest>/<capture id>/ and lists the paths', async () => {
   const captureService = {
     getCapture: jest.fn().mockResolvedValue({
       id: 'cap-1',

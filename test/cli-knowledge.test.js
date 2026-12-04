@@ -74,18 +74,19 @@ describe('knowledge upsert --summary', () => {
 });
 
 describe('knowledge list text format', () => {
-  test('does not emit (yaml) / (markdown) suffix per row', async () => {
+  // Rows used to print as "  a.md (yaml)" until the format column was dropped
+  // (58c62da). Exact lines catch any suffix, "(undefined)" included; the format
+  // keys catch a suffix printed only when a row has one.
+  test('prints just the path per row, with no (yaml) / (markdown) suffix', async () => {
     mockStorage.listKnowledge.mockResolvedValue([
-      { path: 'a.md', topic: 'A', summary: 's' },
-      { path: 'b.md', topic: 'B', summary: '' },
+      { path: 'a.md', topic: 'A', summary: 's', format: 'yaml' },
+      { path: 'b.md', topic: 'B', summary: '', format: 'markdown' },
+      { path: 'c.md', topic: 'C', summary: '' },
     ]);
 
-    const { output } = await runCLI(['knowledge', 'list']);
-    const joined = output.join('\n');
-    expect(joined).toContain('a.md');
-    expect(joined).toContain('b.md');
-    expect(joined).not.toContain('(yaml)');
-    expect(joined).not.toContain('(markdown)');
+    const { output, exitCode } = await runCLI(['knowledge', 'list']);
+    expect(exitCode).toBe(0);
+    expect(output).toEqual(['  a.md', '  b.md', '  c.md']);
   });
 });
 
