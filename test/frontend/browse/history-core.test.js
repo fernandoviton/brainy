@@ -89,12 +89,17 @@ describe('formatting', () => {
     expect(H.formatAmount('abc')).toBe('');
   });
 
-  test('paymentState: paid, unpaid, credit and no amount', () => {
+  test('paymentState: paid, unpaid (jobs only), credit and no amount', () => {
     expect(H.paymentState(ev('1', { amount: 412, paid_on: '2030-12-01', paid_amount: 412, payment_ref: 'X' })))
       .toEqual({ state: 'paid', text: 'Paid 2030-12-01 · $412.00 · ref X' });
     expect(H.paymentState(ev('1', { amount: 412, paid_on: '2030-12-01' })))
       .toEqual({ state: 'paid', text: 'Paid 2030-12-01' });
     expect(H.paymentState(ev('1', { amount: 412 }))).toEqual({ state: 'unpaid', text: 'Unpaid' });
+    // Only a job is chased as unpaid: a purchase is usually paid at the till.
+    expect(H.paymentState(ev('1', { kind: 'purchase', amount: 38.5 }))).toBeNull();
+    expect(H.paymentState(ev('1', { kind: 'maintenance', amount: 20 }))).toBeNull();
+    expect(H.paymentState(ev('1', { kind: 'purchase', amount: 38.5, paid_on: '2030-12-01' })))
+      .toEqual({ state: 'paid', text: 'Paid 2030-12-01' });
     expect(H.paymentState(ev('1', { amount: -20 }))).toBeNull();
     expect(H.paymentState(ev('1', { amount: 0 }))).toBeNull();
     expect(H.paymentState(ev('1'))).toBeNull();

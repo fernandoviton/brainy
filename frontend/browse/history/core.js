@@ -85,8 +85,9 @@
     return (x < 0 ? '−' : '') + '$' + whole + fixed.slice(-3);
   }
 
-  // A charge (amount > 0) is paid once paid_on is set; credits and events
-  // without an amount have no payment state.
+  // Paid once paid_on is set. Only a job with a charge (amount > 0) shows as
+  // unpaid: that's an invoice to chase. Purchases are usually paid on the
+  // spot, so a missing paid_on there means "not recorded", not "owed".
   function paymentState(e) {
     if (e.paid_on) {
       var parts = ['Paid ' + e.paid_on];
@@ -94,7 +95,7 @@
       if (e.payment_ref) parts.push('ref ' + e.payment_ref);
       return { state: 'paid', text: parts.join(' · ') };
     }
-    if (Number(e.amount) > 0) return { state: 'unpaid', text: 'Unpaid' };
+    if (e.kind === 'job' && Number(e.amount) > 0) return { state: 'unpaid', text: 'Unpaid' };
     return null;
   }
 
