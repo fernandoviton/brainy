@@ -253,7 +253,9 @@
       field('Amount', C.formatAmount(e.amount)),
       field('Reference', e.reference),
       field('Payment', pay ? pay.text : null),
-      field('Source', e.source ? e.source + (e.source_ref ? ' · ' + e.source_ref : '') : null),
+      // A todo source's ref is the archive row's id, which means nothing to
+      // a reader; the completed TODO is listed under the links instead.
+      field('Source', e.source ? e.source + (e.source_ref && e.source !== 'todo' ? ' · ' + e.source_ref : '') : null),
       e.knowledge_path ? field('Knowledge', h('a', { class: 'knowledge-link', href: knowledgeHref(e.knowledge_path) }, e.knowledge_path)) : null,
       fileName ? field('File', h('span', { class: 'collateral-file-link', 'data-storage-path': e.storage_path }, fileName)) : null);
     var links = h('div', { class: 'event-links muted' }, 'Loading links…');

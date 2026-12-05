@@ -234,6 +234,14 @@ describe('expanding an event and deep links', () => {
     const detail = rowFor(e.id).querySelector('.event-detail');
     expect(detail.textContent).toContain('From a recurring TODO');
     expect(detail.textContent).toContain(e.source);
+    // A todo source's ref is an archive row id: noise, so hidden.
+    expect(e.source).toBe('todo');
+    expect(detail.textContent).not.toContain(e.source_ref);
+    // Other sources keep it (a Gmail message id, a capture id).
+    const email = window.__history.events().find((r) => r.source === 'email');
+    rowFor(email.id).querySelector('.event-summary').click();
+    await flush();
+    expect(rowFor(email.id).querySelector('.event-detail').textContent).toContain('email · ' + email.source_ref);
     const withNotes = window.__history.events().find((r) => r.notes);
     rowFor(withNotes.id).querySelector('.event-summary').click();
     await flush();
