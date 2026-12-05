@@ -148,13 +148,13 @@ describe('recording an event', () => {
     await expect(record(as, { amount: '-9999999999.99' })).resolves.toBeDefined();
   });
 
-  test("can't be paid before it happened", async () => {
+  test('can be paid before it happened (a deposit or prepayment)', async () => {
     const { as } = await newUser();
     const yesterday = await d('current_date - 1');
-    await expectCode(record(as, { occurred_on: today, paid_on: yesterday }), 'BRE11');
+    await expect(record(as, { occurred_on: today, paid_on: yesterday })).resolves.toMatchObject({ paid_on: yesterday });
     const ev = await record(as, { occurred_on: yesterday });
-    await expectCode(as.query('update brainy_events set paid_on = $2 where id = $1', [ev.id, await d('current_date - 2')]), 'BRE11');
-    await expect(as.query('update brainy_events set paid_on = $2 where id = $1', [ev.id, yesterday])).resolves.toBeDefined();
+    await expect(as.query('update brainy_events set paid_on = $2 where id = $1 returning paid_on', [ev.id, await d('current_date - 2')]))
+      .resolves.toHaveLength(1);
   });
 
   test("storage_path must be in the user's own folder", async () => {

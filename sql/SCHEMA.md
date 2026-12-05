@@ -181,7 +181,7 @@ An event is a **completed** thing worth looking up later (a contractor job, a pu
 - `BRE05`: once recorded, only `paid_on`, `paid_amount`, `payment_ref` and `storage_path` change. A wrong event is deleted and recorded again. (The CLI edits only the payment; `storage_path` is for a future attach command.)
 - `BRE07`: `recurrence_id` must be one of the user's own rules; and (`brainy_guard_event_link`, on `brainy_todos` and `brainy_archive_entries`) `event_id` must be one of the user's own events.
 - `BRE10`: `amount` / `paid_amount` with more than 2 decimals, or 10 billion or more.
-- `BRE11`: `paid_on` before `occurred_on`.
+- `paid_on` may be before `occurred_on` (deposits, prepayments); `BRE11` is unused.
 - `BRE12`: `storage_path` not under `<user_id>/`.
 - `BRE13`: source `todo` outside `brainy_complete_todo`.
 

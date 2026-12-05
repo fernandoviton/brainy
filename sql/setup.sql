@@ -667,7 +667,8 @@ $$;
 -- knowledge entries use), not links. Rules, enforced here:
 --   * the kind is one of brainy_event_kinds (BRE01);
 --   * a job names its vendor, a purchase its vendor and amount (BRE02/03);
---   * nothing is dated in the future (BRE04), or paid before it happened (BRE11);
+--   * nothing is dated in the future (BRE04); paying before it happened is fine
+--     (deposits, prepayments);
 --   * once recorded, only the payment fields and storage_path change (BRE05):
 --     a wrong event is deleted and recorded again;
 --   * a title (BRE08) and a date (BRE09); amounts with at most 2 decimals,
@@ -850,10 +851,6 @@ begin
     raise exception 'Payment date % is in the future', new.paid_on
       using errcode = 'BRE04',
             hint = 'Record the payment once it is made; until then, paying it is a TODO.';
-  end if;
-  if new.paid_on < new.occurred_on and (tg_op = 'INSERT' or new.paid_on is distinct from old.paid_on) then
-    raise exception 'Payment date % is before the event (%)', new.paid_on, new.occurred_on
-      using errcode = 'BRE11', hint = 'Check both dates: an event is paid on or after the day it happened.';
   end if;
   if new.storage_path is not null and left(new.storage_path, 37) <> new.user_id::text || '/'
      and (tg_op = 'INSERT' or new.storage_path is distinct from old.storage_path) then
