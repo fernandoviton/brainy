@@ -126,6 +126,12 @@ describe('matching events to a knowledge entry', () => {
     expect(H.entryNames('home/demo.md', null)).toEqual(['demo']);
   });
 
+  test('entryNames ignores "# " lines inside fenced code blocks', () => {
+    const content = '```bash\n# install the demo tool\nnpm i demo\n```\n\n~~~\n# also code\n~~~\n# Example Sump Pump\n';
+    expect(H.entryNames('home/sump.md', content)).toEqual(['example sump pump', 'sump']);
+    expect(H.entryNames('home/sump.md', '```\n# only code\n```')).toEqual(['sump']);
+  });
+
   const matches = (event, p, content) => H.eventMatchesEntry(event, H.entryNames(p, content));
 
   test('a vendor that is part of a decorated H1 matches', () => {
@@ -155,6 +161,19 @@ describe('matching events to a knowledge entry', () => {
   });
   test('punctuation and case are ignored', () => {
     expect(matches({ vendor: 'demo-plumbing co.' }, 'contractors/x.md', '# The Demo Plumbing Co, LLC')).toBe(true);
+  });
+  test('a plural on either side still matches its singular (trailing "s" ignored)', () => {
+    expect(matches({ asset: 'example sump pump' }, 'home/hvac/example-sump-pumps.md', '# Sump pumps')).toBe(true);
+    expect(matches({ asset: 'Example sump pumps' }, 'home/x.md', '# Example sump pump (basement)')).toBe(true);
+    expect(matches({ vendor: 'Demo Plumbing' }, 'contractors/demo-plumbings.md', '# Whatever')).toBe(true);
+  });
+  test('plural tolerance does not create obvious false matches', () => {
+    expect(matches({ asset: 'pumps' }, 'home/pumpkin-patch.md', '# Pumpkin patch')).toBe(false);
+    expect(matches({ vendor: 'Demo Plumb' }, 'contractors/demo-plumbing.md', '# Demo Plumbings')).toBe(false);
+    expect(matches({ vendor: 'Bus' }, 'contractors/demo-business.md', '# Demo Business')).toBe(false);
+    expect(matches({ asset: 'Glass' }, 'home/glasses.md', '# Glasses')).toBe(false);
+    // Short words keep their s: "Gas" isn't "Ga".
+    expect(matches({ vendor: 'Demo Gas' }, 'contractors/demo-ga.md', '# Demo Ga')).toBe(false);
   });
   test('regex metacharacters in names are harmless', () => {
     expect(() => matches({ vendor: '(.*)[' }, 'a/b.md', '# a (.*)[ b')).not.toThrow();

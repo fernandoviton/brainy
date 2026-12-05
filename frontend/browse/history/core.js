@@ -110,24 +110,52 @@
     return String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
   }
 
+  // The first "# " heading outside fenced code blocks (``` or ~~~).
+  function firstH1(content) {
+    var fence = null;
+    var lines = String(content || '').split('\n');
+    for (var i = 0; i < lines.length; i++) {
+      var f = /^ {0,3}(`{3,}|~{3,})/.exec(lines[i]);
+      if (f) {
+        if (!fence) fence = f[1];
+        else if (f[1].charAt(0) === fence.charAt(0) && f[1].length >= fence.length) fence = null;
+        continue;
+      }
+      if (fence) continue;
+      var m = /^#[ \t]+(.+)$/.exec(lines[i]);
+      if (m) return m[1];
+    }
+    return null;
+  }
+
   // The names a knowledge entry goes by: its first H1 and its file name.
   function entryNames(path, content) {
     var names = [];
-    var h1 = /^#[ \t]+(.+)$/m.exec(content || '');
-    if (h1) names.push(norm(h1[1]));
+    var h1 = firstH1(content);
+    if (h1) names.push(norm(h1));
     var slug = String(path || '').split('/').pop().replace(/\.md$/i, '');
     names.push(norm(slug));
     return names.filter(function (n, i) { return n && names.indexOf(n) === i; });
   }
 
   // True when the event's vendor or asset is the entry's name or a run of
-  // whole words inside it ("Demo Plumbing" in "The Demo Plumbing Co LLC").
+  // whole words inside it (ignoring plural s) ("Demo Plumbing" in "The Demo Plumbing Co LLC").
   // Plain string search: never a regex built from the data.
+  // Plurals match singulars: a trailing "s" is dropped from words over 3
+  // letters, except "ss" ("glass", "business"). Applied to both sides.
+  function singular(name) {
+    return name.split(' ').map(function (w) {
+      return w.length > 3 && /[^s]s$/.test(w) ? w.slice(0, -1) : w;
+    }).join(' ');
+  }
+
   function eventMatchesEntry(e, names) {
+    var keys = (names || []).map(singular);
     return [e.vendor, e.asset].some(function (value) {
       var v = norm(value);
       if (v.length < MIN_NAME) return false;
-      return (names || []).some(function (n) { return (' ' + n + ' ').indexOf(' ' + v + ' ') !== -1; });
+      v = singular(v);
+      return keys.some(function (n) { return (' ' + n + ' ').indexOf(' ' + v + ' ') !== -1; });
     });
   }
 
