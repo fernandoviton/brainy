@@ -978,6 +978,19 @@ describe('browse knowledge - History section (real DOM)', () => {
     expect(page.doc.getElementById('status-msg').textContent).toBe('');
   });
 
+  test('a failed events query is retried on the next expand, and a success is then cached', async () => {
+    const fixture = plumber({ errors: { events: { message: 'network blip' } } });
+    const page = await loadPage(fixture);
+    expect((await page.expand('home/other.md')).querySelector('.card-history')).toBeNull();
+    delete fixture.errors.events;
+    const detail = await page.expand(PLUMBER);
+    expect(lines(detail)).toHaveLength(2);
+    expect(page.queriesOf('events')).toHaveLength(2);
+    page.search('plumbing');
+    await page.expand(PLUMBER);
+    expect(page.queriesOf('events')).toHaveLength(2);
+  });
+
   test('the section survives attachments rendering first (regression: innerHTML += re-created the detail)', async () => {
     const page = await loadPage(plumber({
       attachments: { k1: [{ id: 'a1', filename: 'w9.pdf', storage_path: 'files/w9.pdf' }] },

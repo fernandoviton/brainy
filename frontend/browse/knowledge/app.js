@@ -269,22 +269,29 @@ function renderDetail(row, detailEl, item) {
 
 // Resolves to every event (newest first), or [] if they can't be read (e.g.
 // before setup.sql has created brainy_events): the section just doesn't show.
+// Only a success is cached, so a transient error is retried on the next expand.
 function loadEventIndex() {
   if (_eventIndexPromise) return _eventIndexPromise;
-  _eventIndexPromise = new Promise(function (resolve) {
-    try {
-      db.from('brainy_events')
-        .select(EVENT_INDEX_COLUMNS)
-        .order('occurred_on', { ascending: false })
-        .limit(EVENT_LIMIT)
-        .then(function (result) {
-          resolve((result && !result.error && result.data) || []);
-        }, function () { resolve([]); });
-    } catch (e) {
-      resolve([]);
-    }
-  });
-  return _eventIndexPromise;
+  var resolve;
+  var promise = new Promise(function (r) { resolve = r; });
+  _eventIndexPromise = promise;
+  function failed() {
+    if (_eventIndexPromise === promise) _eventIndexPromise = null;
+    resolve([]);
+  }
+  try {
+    db.from('brainy_events')
+      .select(EVENT_INDEX_COLUMNS)
+      .order('occurred_on', { ascending: false })
+      .limit(EVENT_LIMIT)
+      .then(function (result) {
+        if (!result || result.error) failed();
+        else resolve(result.data || []);
+      }, failed);
+  } catch (e) {
+    failed();
+  }
+  return promise;
 }
 
 // The events whose vendor or asset is this entry's name (its H1 or file
