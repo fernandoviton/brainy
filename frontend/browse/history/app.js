@@ -17,7 +17,7 @@
   var events = [];
   var kindInfo = {}; // kind -> description
   var filters = C.parseHash(location.hash);
-  var linkCache = {}; // event id -> promise of [archive rows, follow-up TODOs]
+  var linkCache = {}; // event id -> promise of [archive rows, open follow-ups, completed follow-ups]
   var loadToken = 0;
 
   // Test hooks: the loaded rows and the client.
@@ -152,6 +152,11 @@
       linkCache[id] = Promise.all([
         query(function () { return db.from('brainy_archive_entries').select('id, todo_name, completion_date').eq('event_id', id); }),
         query(function () { return db.from('brainy_todos').select('name, status, due').eq('event_id', id); }),
+        // Follow-ups completed since: archived TODOs whose snapshot kept the
+        // link (getEvent's completed_follow_ups).
+        query(function () {
+          return db.from('brainy_archive_entries').select('todo_name, completion_date').eq('todo_snapshot->>event_id', id);
+        }),
       ]);
       linkCache[id].catch(function () { delete linkCache[id]; });
     }
@@ -268,12 +273,17 @@
         links.appendChild(h('p', { class: 'completed-todo' },
           'Completed TODO ', h('a', { href: todoHref(a.todo_name) }, a.todo_name), ' on ' + a.completion_date));
       });
-      if (r[1].length) {
+      var followUps = r[1].map(function (t) {
+        return { name: t.name, label: t.status + (t.due ? ', due ' + t.due : '') };
+      }).concat(r[2].map(function (a) {
+        return { name: a.todo_name, label: 'done ' + a.completion_date };
+      }));
+      if (followUps.length) {
         var items = [];
-        r[1].forEach(function (t, i) {
+        followUps.forEach(function (t, i) {
           if (i) items.push(', ');
           items.push(h('a', { href: todoHref(t.name) }, t.name));
-          items.push(' (' + t.status + (t.due ? ', due ' + t.due : '') + ')');
+          items.push(' (' + t.label + ')');
         });
         links.appendChild(h('p', { class: 'follow-ups' }, 'Follow-ups: ', items));
       }

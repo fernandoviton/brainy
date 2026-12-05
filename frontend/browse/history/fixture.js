@@ -80,6 +80,9 @@
       brainy_archive_entries: [
         { id: 'demo-arch-1', todo_name: 'demo-backflow-test', completion_date: d(-40), event_id: 'demo-ev-2' },
         { id: 'demo-arch-2', todo_name: 'demo-fix-sump-pump', completion_date: d(-3), event_id: 'demo-ev-1' },
+        // A follow-up of demo-ev-1, since completed: the link survives in its snapshot.
+        { id: 'demo-arch-3', todo_name: 'demo-mail-receipt', completion_date: d(-2), event_id: null,
+          todo_snapshot: { status: 'active', priority: 'P3', event_id: 'demo-ev-1' } },
       ],
       brainy_todos: [
         { id: 'demo-todo-1', name: 'demo-pay-plumber', status: 'active', due: d(7), event_id: 'demo-ev-1' },

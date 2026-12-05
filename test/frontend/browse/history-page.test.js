@@ -60,7 +60,7 @@ test('the fixture is invented: every event and linked row uses demo or example n
   expect(t.brainy_event_kinds.map((k) => k.kind).sort()).toEqual(
     ['account_change', 'appointment', 'booking', 'communication', 'job', 'maintenance', 'purchase', 'research']);
   [...t.brainy_archive_entries, ...t.brainy_todos].forEach((r) => {
-    expect(rows.map((e) => e.id)).toContain(r.event_id);
+    expect(rows.map((e) => e.id)).toContain(r.event_id || r.todo_snapshot.event_id);
     expect(r.todo_name || r.name).toMatch(/^demo-/);
   });
 });
@@ -192,14 +192,20 @@ describe('expanding an event and deep links', () => {
     expect(row.classList.contains('expanded')).toBe(true);
     expect(window.__scrolled).toBe(row);
     const linkCalls = (table) => window.__history.client().calls.filter((c) => c.table === table);
-    expect(linkCalls('brainy_archive_entries').map((c) => c.filters)).toEqual([[['eq', 'event_id', ID]]]);
+    expect(linkCalls('brainy_archive_entries').map((c) => c.filters)).toEqual([
+      [['eq', 'event_id', ID]],
+      [['eq', 'todo_snapshot->>event_id', ID]], // follow-ups completed since (getEvent's completed_follow_ups)
+    ]);
     expect(linkCalls('brainy_todos').map((c) => c.filters)).toEqual([[['eq', 'event_id', ID]]]);
 
     const detail = row.querySelector('.event-detail');
     const completed = detail.querySelector('.completed-todo a');
     expect(completed.getAttribute('href')).toBe('../todos/#todo=demo-fix-sump-pump');
     expect(detail.querySelector('.completed-todo').textContent).toMatch(/^Completed TODO demo-fix-sump-pump on \d{4}-\d{2}-\d{2}$/);
-    expect(detail.querySelector('.follow-ups a').getAttribute('href')).toBe('../todos/#todo=demo-pay-plumber');
+    const followUps = [...detail.querySelectorAll('.follow-ups a')];
+    expect(followUps.map((a) => a.getAttribute('href'))).toEqual(['../todos/#todo=demo-pay-plumber', '../todos/#todo=demo-mail-receipt']);
+    expect(detail.querySelector('.follow-ups').textContent).toMatch(/demo-pay-plumber \(active, due \d{4}-\d{2}-\d{2}\), demo-mail-receipt \(done \d{4}-\d{2}-\d{2}\)$/);
+    expect(detail.querySelectorAll('.completed-todo')).toHaveLength(1);
     expect(detail.querySelector('a.knowledge-link').getAttribute('href')).toBe('../knowledge/#knowledge=home/example-sump-pump.md');
     expect(JSON.parse(detail.querySelector('pre.details').textContent)).toEqual(fixture.rows().find((e) => e.id === ID).details);
   });
@@ -216,7 +222,7 @@ describe('expanding an event and deep links', () => {
     expect(window.location.hash).toBe('#kind=job');
     rowFor(ID).querySelector('.event-summary').click();
     await flush();
-    expect(window.__history.client().calls.filter((c) => c.table === 'brainy_archive_entries')).toHaveLength(1);
+    expect(window.__history.client().calls.filter((c) => c.table === 'brainy_archive_entries')).toHaveLength(2); // by event_id and by snapshot, once each
   });
 
   test('the detail shows notes as text, the source, and a recurring label', async () => {
@@ -318,8 +324,10 @@ describe('signed-in mode (Supabase config present)', () => {
     session({ user: { id: 'u' } });
     await flush();
     const tables = client.calls.map((c) => c.table).sort();
-    expect(tables).toEqual(['brainy_archive_entries', 'brainy_event_kinds', 'brainy_events', 'brainy_todos']);
-    const bad = client.calls.flatMap((c) => c.columns.split(',').map((s) => s.trim())
+    expect(tables).toEqual(['brainy_archive_entries', 'brainy_archive_entries', 'brainy_event_kinds', 'brainy_events', 'brainy_todos']);
+    // Selected columns, and the columns filtered on (a JSON path by its column).
+    const used = (c) => c.columns.split(',').map((s) => s.trim()).concat(c.filters.map((f) => f[1].split('->')[0]));
+    const bad = client.calls.flatMap((c) => used(c)
       .filter((col) => !schemaColumns(c.table).includes(col)).map((col) => c.table + '.' + col));
     expect(bad).toEqual([]);
   });

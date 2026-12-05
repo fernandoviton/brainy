@@ -26,6 +26,15 @@
     return new RegExp('^' + re + '$');
   }
 
+  // A column, or a JSON field as PostgREST spells it ('todo_snapshot->>event_id').
+  function valueOf(row, col) {
+    var i = col.indexOf('->>');
+    if (i === -1) return row[col];
+    var obj = row[col.substring(0, i)];
+    var v = obj && typeof obj === 'object' ? obj[col.substring(i + 3)] : undefined;
+    return v === undefined || v === null ? v : String(v);
+  }
+
   function pick(row, columns) {
     if (!columns || columns === '*') return clone(row);
     var out = {};
@@ -48,7 +57,7 @@
       var q = { op: 'select', columns: null, filters: [], values: null, single: false, orderBy: null, desc: false, limit: null };
       function matches(row) {
         return q.filters.every(function (f) {
-          if (f[0] === 'eq') return row[f[1]] === f[2];
+          if (f[0] === 'eq') return valueOf(row, f[1]) === f[2];
           return likeToRegExp(f[2]).test(String(row[f[1]] || ''));
         });
       }
