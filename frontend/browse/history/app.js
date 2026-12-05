@@ -19,6 +19,7 @@
   var filters = C.parseHash(location.hash);
   var linkCache = {}; // event id -> promise of [archive rows, open follow-ups, completed follow-ups]
   var loadToken = 0;
+  var loaded = false; // the first load has finished (kinds known)
 
   // Test hooks: the loaded rows and the client.
   window.__history = { events: function () { return events; }, client: function () { return db; } };
@@ -71,8 +72,16 @@
     history.replaceState(null, '', location.pathname + location.search + C.hashFor(filters));
   }
 
+  // Only against a known list: before the kinds load, every kind is "unknown".
   function dropUnknownKind() {
+    if (!Object.keys(kindInfo).length) return;
     if (filters.kind && !Object.prototype.hasOwnProperty.call(kindInfo, filters.kind)) filters.kind = '';
+  }
+
+  // Make the URL say exactly what's applied (invalid dates and unknown
+  // kinds dropped, keys in order).
+  function syncHash() {
+    if (C.hashFor(filters) !== location.hash) writeHash();
   }
 
   function syncInputs() {
@@ -92,15 +101,16 @@
   $('f-kind').addEventListener('change', function () { onFilter('kind', this); });
   Object.keys(TEXT_FILTERS).forEach(function (k) {
     var el = $(TEXT_FILTERS[k]);
-    el.addEventListener('input', function () { onFilter(k, el); });
-    if (k === 'since') el.addEventListener('change', function () { onFilter(k, el); });
+    // A date input fires both input and change for one pick: listen to one.
+    el.addEventListener(k === 'since' ? 'change' : 'input', function () { onFilter(k, el); });
   });
 
   window.addEventListener('hashchange', function () {
     filters = C.parseHash(location.hash);
-    var before = C.hashFor(filters);
+    // Before the first load there's nothing to show: the load applies these.
+    if (!loaded) return;
     dropUnknownKind();
-    if (C.hashFor(filters) !== before) writeHash();
+    syncHash();
     syncInputs();
     render(true);
   });
@@ -133,14 +143,15 @@
         if (token !== loadToken) return;
         events = r[1];
         setKinds(r[0]);
-        var before = C.hashFor(filters);
+        loaded = true;
         dropUnknownKind();
-        if (C.hashFor(filters) !== before) writeHash();
+        syncHash();
         syncInputs();
         render(true);
       })
       .catch(function (e) {
         if (token !== loadToken) return;
+        loaded = true;
         events = [];
         render(false);
         $('message').textContent = 'Could not load events: ' + ((e && e.message) || e);

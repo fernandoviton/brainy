@@ -162,6 +162,34 @@ describe('filters', () => {
     expect(window.location.hash).toBe('');
   });
 
+  test('a hash change with invalid or unknown values is rewritten to what was applied', async () => {
+    loadPage();
+    await flush();
+    const changed = new Promise((r) => window.addEventListener('hashchange', r, { once: true }));
+    window.location.hash = '#since=2030-02-30&q=demo';
+    await changed;
+    await flush();
+    expect(window.location.hash).toBe('#q=demo');
+    expect($('#f-since').value).toBe('');
+  });
+
+  test('a date picked in the since filter applies once (change only, not input too)', async () => {
+    loadPage();
+    await flush();
+    const since = fixture.rows()[0].occurred_on;
+    const spy = jest.spyOn(window.history, 'replaceState');
+    try {
+      $('#f-since').value = since;
+      $('#f-since').dispatchEvent(new Event('input', { bubbles: true }));
+      $('#f-since').dispatchEvent(new Event('change', { bubbles: true }));
+      expect(spy).toHaveBeenCalledTimes(1);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(window.location.hash).toBe('#since=' + since);
+    expect(listIds()).toEqual(H.sortEvents(H.filterEvents(window.__history.events(), { since })).map((e) => e.id));
+  });
+
   test('clicking a vendor link filters to that vendor', async () => {
     loadPage();
     await flush();
@@ -308,6 +336,20 @@ describe('signed-in mode (Supabase config present)', () => {
     $('#login-btn').click();
     expect(auth.signInWithOAuth).toHaveBeenCalledWith({ provider: 'google', options: { redirectTo: 'http://localhost/browse/history/' } });
     expect(window.sessionStorage.getItem('history.hash')).toBe('#kind=job');
+  });
+
+  test('a hash change before the first load is applied once it loads, kind included', async () => {
+    loadPage('', CONFIG);
+    const changed = new Promise((r) => window.addEventListener('hashchange', r, { once: true }));
+    window.location.hash = '#kind=job';
+    await changed;
+    await flush();
+    expect(listIds()).toEqual([]);
+    session({ user: { id: 'u' } });
+    await flush();
+    expect(window.location.hash).toBe('#kind=job');
+    expect($('#f-kind').value).toBe('job');
+    expect(listIds()).toEqual(H.sortEvents(fixture.rows().filter((e) => e.kind === 'job')).map((e) => e.id));
   });
 
   test('signing out ends only this browser\'s session', () => {
